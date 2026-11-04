@@ -16,7 +16,8 @@ export type QualifiedSkill = `${string}::${string}`
 export type SceneMap = Record<string, QualifiedSkill[]>
 
 /** Build one qualified id.
- * @param rootId - owning root. @param name - skill name.
+ * @param rootId - owning root.
+ * @param name - skill name.
  * @returns the qualified id. */
 export function qualify(rootId: string, name: string): QualifiedSkill {
   return `${rootId}::${name}`
@@ -45,7 +46,10 @@ async function scenesPath(): Promise<string> {
   return join(dir, 'scenes.json')
 }
 
-/** Read the current scene map (missing or malformed file yields empty). */
+/**
+ * Read the current scene map; a missing or malformed file yields an empty map.
+ * @returns the persisted valid scene assignments.
+ */
 export async function readScenes(): Promise<SceneMap> {
   try {
     const parsed: unknown = JSON.parse(await readFile(await scenesPath(), 'utf8'))
@@ -69,7 +73,12 @@ async function writeScenes(map: SceneMap): Promise<void> {
   await rename(tmp, path)
 }
 
-/** Assign one skill to a scene (creating the scene on first use). */
+/**
+ * Assign one skill to a scene, creating the scene on first use.
+ * @param scene - user-visible scene name.
+ * @param skill - qualified skill identity to add.
+ * @returns the updated scene map.
+ */
 export async function assignScene(scene: string, skill: QualifiedSkill): Promise<SceneMap> {
   const name = assertSceneName(scene)
   const map = await readScenes()
@@ -81,12 +90,17 @@ export async function assignScene(scene: string, skill: QualifiedSkill): Promise
   return map
 }
 
-/** Remove one skill from a scene; empty scenes disappear. */
+/**
+ * Remove one skill from a scene; empty scenes disappear.
+ * @param scene - user-visible scene name.
+ * @param skill - qualified skill identity to remove.
+ * @returns the updated scene map.
+ */
 export async function unassignScene(scene: string, skill: QualifiedSkill): Promise<SceneMap> {
   const name = assertSceneName(scene)
   const map = await readScenes()
   const members = (map[name] ?? []).filter(id => id !== skill)
-  if (members.length === 0) delete map[name]
+  if (members.length === 0) Reflect.deleteProperty(map, name)
   else map[name] = members
   await writeScenes(map)
   return map

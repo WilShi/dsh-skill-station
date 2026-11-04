@@ -146,7 +146,7 @@ export function repairFrontmatter(text: string): string | null {
   for (let attempt = 0; attempt < 8; attempt += 1) {
     try {
       parseYaml(header.join('\n'))
-      return [lines[0] ?? DELIMITER, ...header, ...lines.slice(close)].join('\n')
+      return [lines[0], ...header, ...lines.slice(close)].join('\n')
     } catch (error) {
       const line = (error as { linePos?: [{ line?: unknown }] }).linePos?.[0]?.line
       if (typeof line !== 'number' || line < 1 || line > header.length) return null

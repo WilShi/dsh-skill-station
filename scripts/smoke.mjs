@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { makeApiHandler } from '../lib/api.js'
+import { apply } from '../lib/index.js'
 
 const failures = []
 const check = (label, ok, detail = '') => {
@@ -29,8 +29,21 @@ await mkdir(join(claudeSkill, 'assets'), { recursive: true })
 await writeFile(join(claudeSkill, 'assets', 'note.txt'), 'asset')
 
 const sources = [{ id: 'claude', label: 'Claude Code', userDirs: [join(dir, 'external', 'claude-skills')], projectDirs: [] }]
-const fakeCtx = { get: () => undefined }
-const handler = makeApiHandler(fakeCtx, { sources })
+let handler
+const fakeCtx = {
+  get: () => undefined,
+  effect(register) {
+    register()
+  },
+  webServer: {
+    register(entry) {
+      handler = entry.handler
+      return () => undefined
+    },
+  },
+}
+apply(fakeCtx, { sources })
+if (handler === undefined) throw new Error('the bundled Skill Station entry did not register its HTTP handler')
 
 const server = createServer((req, res) => { void handler(req, res) })
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))

@@ -51,6 +51,12 @@ export interface UploadFile {
   readonly contentBase64: string
 }
 
+/** Restores one replacement source after a later install failure. */
+export type TrashRollback = () => Promise<void>
+
+/** Moves an existing skill aside and may provide a rollback operation. */
+export type MoveToTrash = (path: string, name: string, rootId: string) => Promise<TrashRollback | void>
+
 /**
  * Import external skill directories into a target root.
  * @param root - writable destination root.
@@ -63,7 +69,7 @@ export async function importItems(
   root: SkillRoot,
   items: readonly ImportItem[],
   conflict: ConflictPolicy,
-  moveToTrash: (path: string, name: string, rootId: string) => Promise<void>,
+  moveToTrash: MoveToTrash,
 ): Promise<ImportOutcome[]> {
   const outcomes: ImportOutcome[] = []
   const taken = new Set((await enumerateRoot(root)).map(skill => skill.name))
@@ -78,7 +84,7 @@ async function importOne(
   item: ImportItem,
   conflict: ConflictPolicy,
   taken: Set<string>,
-  moveToTrash: (path: string, name: string, rootId: string) => Promise<void>,
+  moveToTrash: MoveToTrash,
 ): Promise<ImportOutcome> {
   try {
     const skillFile = join(item.sourcePath, 'SKILL.md')
@@ -146,7 +152,7 @@ export async function installUpload(
   root: SkillRoot,
   files: readonly UploadFile[],
   conflict: ConflictPolicy,
-  moveToTrash: (path: string, name: string, rootId: string) => Promise<void>,
+  moveToTrash: MoveToTrash,
 ): Promise<ImportOutcome> {
   try {
     // Dropped folders on macOS always carry .DS_Store; never install it.
@@ -169,24 +175,23 @@ export async function installUpload(
     if (meta?.description === undefined || meta.description === '') {
       throw new Error('SKILL.md frontmatter needs a description')
     }
-    const taken = new Set((await enumerateRoot(root)).map(skill => skill.name))
-    let status: ImportOutcome['status'] = 'imported'
-    if (taken.has(name)) {
-      if (conflict === 'skip') return { sourcePath: 'upload', name, status: 'skipped' }
-      if (conflict === 'rename') return { sourcePath: 'upload', name, status: 'skipped', error: 'rename is not supported for uploads; delete or rename the existing skill first' }
-      await moveToTrash(join(root.path, name), name, root.id)
-      status = 'replaced'
-    }
     const targetDir = assertContained(root, join(root.path, name))
-    await ensureRoot(root)
-    // Stage inside the root and rename into place, so a failed write
-    // leaves no partial skill behind.
-    const staging = assertContained(root, join(root.path, `.staging-${randomUUID()}`))
     const toWrite = repaired === null
       ? stripped
       : stripped.map(file => file.path === 'SKILL.md'
         ? { ...file, contentBase64: Buffer.from(repaired, 'utf8').toString('base64') }
         : file)
+    const existing = (await enumerateRoot(root)).find(skill => skill.name === name)
+    let status: ImportOutcome['status'] = 'imported'
+    if (existing !== undefined) {
+      if (conflict === 'skip') return { sourcePath: 'upload', name, status: 'skipped' }
+      if (conflict === 'rename') return { sourcePath: 'upload', name, status: 'skipped', error: 'rename is not supported for uploads; delete or rename the existing skill first' }
+      status = 'replaced'
+    }
+    await ensureRoot(root)
+    // Finish and validate staging before moving the installed copy aside.
+    const staging = assertContained(root, join(root.path, `.staging-${randomUUID()}`))
+    let rollback: TrashRollback | undefined
     try {
       for (const file of toWrite) {
         const target = assertContained(root, join(staging, file.path))
@@ -195,9 +200,22 @@ export async function installUpload(
         if (buffer.byteLength > MAX_FILE_BYTES) throw new Error(`file too large: ${file.path}`)
         await writeFile(target, buffer)
       }
+      const stagedText = await readFile(join(staging, 'SKILL.md'), 'utf8')
+      if (readSkillMeta(stagedText) === null) throw new Error('staged SKILL.md is invalid')
+      if (existing !== undefined) {
+        const restore = await moveToTrash(existing.path, name, root.id)
+        if (typeof restore === 'function') rollback = restore
+      }
       await rename(staging, targetDir)
     } catch (error) {
       await rm(staging, { recursive: true, force: true }).catch(() => {})
+      if (rollback !== undefined) {
+        try {
+          await rollback()
+        } catch (rollbackError) {
+          throw new Error(`install failed and the previous skill could not be restored: ${String(rollbackError)}`, { cause: error })
+        }
+      }
       throw error
     }
     return { sourcePath: 'upload', name, status, targetPath: targetDir }
@@ -218,7 +236,9 @@ export function stripCommonPrefix(files: readonly UploadFile[]): UploadFile[] {
   if (firstSegments.size !== 1) return [...files]
   const hasTopLevelFile = files.some(file => !file.path.includes('/'))
   if (hasTopLevelFile) return [...files]
-  const prefix = `${files[0]!.path.split('/')[0]}/`
+  const first = files[0]
+  if (first === undefined) return []
+  const prefix = `${first.path.split('/')[0]}/`
   return files.map(file => ({ ...file, path: file.path.slice(prefix.length) })).filter(file => file.path.length > 0)
 }
 

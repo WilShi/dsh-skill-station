@@ -114,12 +114,14 @@ export function assertContained(root: SkillRoot, target: string): string {
  * @throws when the path is unsafe.
  */
 export function assertSafeRelative(rel: string): string {
-  if (rel.length === 0 || isAbsolute(rel) || rel.includes('\\') || rel.includes('\0')) {
+  if (rel.length === 0 || rel.length > 240 || isAbsolute(rel) || rel.includes('\\') || /[\u0000-\u001f\u007f]/.test(rel)) {
     throw new Error(`unsafe relative path: ${JSON.stringify(rel)}`)
   }
   const segments = rel.split('/')
   for (const segment of segments) {
-    if (segment === '' || segment === '.' || segment === '..') {
+    const stem = segment.split('.')[0]?.toUpperCase() ?? ''
+    const windowsDevice = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/.test(stem)
+    if (segment === '' || segment === '.' || segment === '..' || segment.includes(':') || /[. ]$/.test(segment) || windowsDevice) {
       throw new Error(`unsafe path segment in: ${rel}`)
     }
   }
@@ -143,7 +145,7 @@ export async function enumerateRoot(root: SkillRoot): Promise<DiskSkill[]> {
   for (const entry of entries) {
     if (entry.name.startsWith('.')) continue
     const entryPath = join(root.path, entry.name)
-    if (entry.isDirectory() || entry.isSymbolicLink()) {
+    if (entry.isDirectory()) {
       const skill = await readDirectorySkill(root, entryPath, entry.name)
       if (skill !== null) skills.push(skill)
     } else if (entry.isFile() && entry.name.endsWith('.md')) {
@@ -201,4 +203,6 @@ async function readFlatSkill(root: SkillRoot, filePath: string, fileName: string
  */
 export async function ensureRoot(root: SkillRoot): Promise<void> {
   await mkdir(root.path, { recursive: true })
+  const info = await lstat(root.path)
+  if (info.isSymbolicLink() || !info.isDirectory()) throw new Error(`skill root is not a real directory: ${root.id}`)
 }

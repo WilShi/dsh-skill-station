@@ -35,7 +35,9 @@ export async function skillToZip(skill: DiskSkill): Promise<Buffer> {
   const chunks: Buffer[] = []
   const done = new Promise<Buffer>((resolve, reject) => {
     zip.outputStream.on('data', (chunk: Buffer) => chunks.push(chunk))
-    zip.outputStream.on('end', () => resolve(Buffer.concat(chunks)))
+    zip.outputStream.on('end', () => {
+      resolve(Buffer.concat(chunks))
+    })
     zip.outputStream.on('error', reject)
   })
   zip.end()

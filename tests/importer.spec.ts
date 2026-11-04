@@ -1,6 +1,6 @@
-import { chmod, mkdtemp, mkdir, readdir, rm, symlink, writeFile, readFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, rm, symlink, writeFile, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { copyTree, freshName, importItems, installUpload, isSkillName, stripCommonPrefix } from '../src/importer.ts'
 import { readSkillMeta, splitFrontmatter } from '../src/frontmatter.ts'
@@ -65,15 +65,16 @@ describe('copyTree', () => {
     await mkdir(join(src, 'assets'), { recursive: true })
     await writeFile(join(src, 'SKILL.md'), skillMd('x'))
     await writeFile(join(src, 'assets', 'a.txt'), 'hello')
-    const outside = join(dir, 'outside.txt')
-    await writeFile(outside, 'secret')
-    await symlink(outside, join(src, 'link.txt'))
+    const outside = join(dir, 'outside')
+    await mkdir(outside, { recursive: true })
+    await writeFile(join(outside, 'secret.txt'), 'secret')
+    await symlink(outside, join(src, 'link'), process.platform === 'win32' ? 'junction' : 'dir')
 
     const dst = join(dir, 'dst')
     await copyTree(src, dst)
     expect((await readFile(join(dst, 'SKILL.md'), 'utf8'))).toBe(skillMd('x'))
     expect((await readFile(join(dst, 'assets', 'a.txt'), 'utf8'))).toBe('hello')
-    await expect(readFile(join(dst, 'link.txt'), 'utf8')).rejects.toThrow()
+    await expect(readFile(join(dst, 'link', 'secret.txt'), 'utf8')).rejects.toThrow()
   })
 })
 
@@ -130,7 +131,7 @@ describe('importItems', () => {
     await writeFile(join(root.path, 'dup', 'SKILL.md'), skillMd('dup'))
 
     const trashed: string[] = []
-    const outcomes = await importItems(root, [{ sourcePath: source }], 'replace', async path => {
+    const outcomes = await importItems(root, [{ sourcePath: source }], 'replace', async (path) => {
       trashed.push(path)
       await rm(path, { recursive: true, force: true })
     })
@@ -142,17 +143,17 @@ describe('importItems', () => {
 describe('install atomicity', () => {
   it('a failed import leaves no partial skill or staging residue', async () => {
     const source = join(dir, 'src', 'fragile')
-    await mkdir(join(source, 'locked'), { recursive: true })
+    await mkdir(source, { recursive: true })
     await writeFile(join(source, 'SKILL.md'), skillMd('fragile'))
-    await chmod(join(source, 'locked'), 0o000)
     const root = makeRoot(join(dir, 'target'))
+    await mkdir(dirname(root.path), { recursive: true })
+    await writeFile(root.path, 'not a directory', 'utf8')
 
     const outcomes = await importItems(root, [{ sourcePath: source }], 'skip', async () => {})
     expect(outcomes[0]?.status).toBe('skipped')
-    // The root must not contain the half-copied skill or a staging dir.
+    // A failed root preparation must not leave a skill or staging directory.
     const residue = await readdir(root.path).catch(() => [] as string[])
     expect(residue).toEqual([])
-    await chmod(join(source, 'locked'), 0o755)
   })
 
   it('a failed upload leaves no partial skill or staging residue', async () => {

@@ -4,6 +4,7 @@
  * hard-deleted from the trash UI path.
  */
 
+import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { removePath } from './importer.js'
@@ -58,13 +59,18 @@ export async function trashDir(): Promise<string> {
 export async function moveToTrash(path: string, name: string, rootId: string): Promise<string> {
   const base = await trashDir()
   const stamp = new Date().toISOString().replaceAll(':', '-').replaceAll('.', '-')
-  const id = `${stamp}-${name}`
+  const id = `${stamp}-${randomUUID()}-${name}`
   const dest = join(base, id)
   await mkdir(dest, { recursive: true })
   const payload = basename(path)
-  await rename(path, join(dest, payload))
   const manifest: TrashManifest = { name, rootId, from: path, deletedAt: new Date().toISOString(), payload }
   await writeFile(join(dest, '.station-trash.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
+  try {
+    await rename(path, join(dest, payload))
+  } catch (error) {
+    await removePath(dest).catch(() => {})
+    throw error
+  }
   return id
 }
 

@@ -1,6 +1,6 @@
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { expandHome, assertSafeRelative, assertContained, type SkillRoot } from '../src/roots.ts'
 import { scanSources, type SourceSpec } from '../src/scanner.ts'
@@ -18,7 +18,7 @@ afterEach(async () => {
 
 describe('expandHome', () => {
   it('expands ~ and resolves plain paths', () => {
-    expect(expandHome('~/x').endsWith('/x')).toBe(true)
+    expect(expandHome('~/x').endsWith(`${sep}x`)).toBe(true)
     expect(expandHome('~/x').startsWith('~')).toBe(false)
   })
 })
@@ -41,7 +41,7 @@ describe('assertContained', () => {
   const root: SkillRoot = { id: 'r', label: 'r', path: '/base/root', writable: true }
 
   it('accepts paths inside the root', () => {
-    expect(assertContained(root, '/base/root/skill/SKILL.md')).toBe('/base/root/skill/SKILL.md')
+    expect(assertContained(root, join(root.path, 'skill', 'SKILL.md'))).toBe(resolve(root.path, 'skill', 'SKILL.md'))
   })
 
   it('rejects escaping paths', () => {

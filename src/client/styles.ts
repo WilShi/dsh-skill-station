@@ -5,7 +5,7 @@
 
 const css = `
 .ss_overlay{position:fixed;inset:0;z-index:9990;background:var(--dsw-alias-bg-mask-2);display:flex;align-items:center;justify-content:center}
-.ss_panel{width:760px;max-width:92vw;height:min(780px,88vh);display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:14px;box-shadow:0 18px 48px rgba(0,0,0,.22);overflow:hidden}
+.ss_panel{width:760px;max-width:92vw;height:min(780px,88vh);display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:14px;box-shadow:var(--dsw-elevation-prominent);overflow:hidden}
 .ss_panelHead{display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--dsw-alias-border-l2)}
 .ss_title{font-weight:600;font-size:14px;color:var(--dsw-alias-label-primary);flex:1}
 .ss_version{font-size:11px;color:var(--dsw-alias-label-tertiary)}
@@ -34,12 +34,12 @@ const css = `
 .ss_actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .ss_btn{cursor:pointer;font-size:12px;line-height:18px;padding:3px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-primary)}
 .ss_btn:hover{background:var(--dsw-alias-bg-layer-1)}
-.ss_btn.primary{background:var(--dsw-alias-state-business-primary);border-color:var(--dsw-alias-state-business-primary);color:#fff}
+.ss_btn.primary{background:var(--dsw-alias-state-business-primary);border-color:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-primary-foreground)}
 .ss_btn.danger{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 40%,transparent)}
 .ss_btn:disabled{opacity:.5;cursor:default}
 .ss_switch{cursor:pointer;width:30px;height:18px;border-radius:999px;border:none;background:var(--dsw-alias-border-l2);position:relative;flex:none;padding:0}
 .ss_switch[data-on="true"]{background:var(--dsw-alias-state-success-primary)}
-.ss_switchThumb{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:999px;background:#fff;transition:transform .15s}
+.ss_switchThumb{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:999px;background:var(--dsw-alias-label-primary-foreground);transition:transform .15s}
 .ss_switch[data-on="true"] .ss_switchThumb{transform:translateX(12px)}
 .ss_search{font-size:13px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-3);border:1px solid var(--dsw-alias-border-l2);border-radius:8px;padding:6px 10px;width:100%}
 .ss_empty{color:var(--dsw-alias-label-tertiary);font-size:12px;padding:16px 4px;text-align:center}
@@ -49,20 +49,31 @@ const css = `
 .ss_drop[data-over="true"]{border-color:var(--dsw-alias-state-business-primary);background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 6%,transparent);color:var(--dsw-alias-state-business-primary)}
 .ss_pre{background:var(--dsw-alias-bg-layer-3);border:1px solid var(--dsw-alias-border-l2);border-radius:10px;padding:10px 12px;font-size:12px;color:var(--dsw-alias-label-secondary);white-space:pre-wrap;word-break:break-all;max-height:240px;overflow:auto}
 .ss_detail{display:flex;flex-direction:column;gap:8px}
+.ss_marketSearch{display:flex;align-items:center;gap:8px}
+.ss_marketSearch .ss_search{flex:1;min-width:0}
+.ss_marketGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.ss_marketCard{min-width:0;min-height:210px}
+.ss_marketTags{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.ss_marketLoadMore{min-height:38px;display:flex;align-items:center;justify-content:center;gap:10px;padding:8px 0 12px;text-align:center}
+.ss_marketNotice{display:flex;flex-direction:column;align-items:flex-start;gap:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-3);border-radius:10px;padding:12px}
 .ss_row{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dsw-alias-label-secondary)}
 .ss_conflictRow{display:flex;align-items:center;gap:8px}
-.ss_dialog{position:fixed;inset:0;z-index:9995;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.35)}
+.ss_dialog{position:fixed;inset:0;z-index:9995;display:flex;align-items:center;justify-content:center;background:var(--dsw-alias-bg-mask-1)}
 .ss_dialogBox{width:420px;max-width:90vw;max-height:80vh;overflow:auto;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px}
 .ss_dialogTitle{font-weight:600;font-size:14px;color:var(--dsw-alias-label-primary)}
+@media(max-width:680px){.ss_marketGrid{grid-template-columns:1fr}.ss_tabs{overflow-x:auto}.ss_tab{white-space:nowrap}}
 `
 
-/** Inject the station stylesheet once per page. */
-export function injectStyles(): void {
-  if (typeof document === 'undefined') return
-  if (document.querySelector('style[data-plugin-css="dsh-skill-station/main"]') !== null) return
+/** Inject the station stylesheet for this Client plugin lifetime.
+ * @returns a disposer that removes the owned style element. */
+export function injectStyles(): () => void {
+  if (typeof document === 'undefined') return () => {}
+  const existing = document.querySelector('style[data-plugin-css="dsh-skill-station/main"]')
+  if (existing !== null) return () => {}
   const tag = document.createElement('style')
   tag.dataset.plugin = 'dsh-skill-station'
   tag.dataset.pluginCss = 'dsh-skill-station/main'
   tag.textContent = css
   document.head.appendChild(tag)
+  return () => { tag.remove() }
 }

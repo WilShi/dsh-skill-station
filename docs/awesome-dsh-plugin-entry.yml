@@ -1,19 +1,16 @@
 # Ready-to-submit entry for awesome-dsh-plugin (https://github.com/awesome-dsh-plugin/awesome-dsh-plugin).
 #
-# Submit after BOTH hold:
-#   1. This repo is >= 1 day old with >= 10 commits (checked by their CI).
-#   2. dsh-skill-station is published on npm (so the catalog maps the npm
-#      tarball; the registry validates package.json `repository` against this repo).
+# The catalog maps skills through npm: publish dsh-skill-station first, then
+# submit this file as data/plugins/WilShi__dsh-skill-station.yml.
 #
-# Steps:
 #   git clone https://github.com/awesome-dsh-plugin/awesome-dsh-plugin
-#   copy this file to data/plugins/WilShi__dsh-skill-station.yml (strip this header comment)
+#   cp docs/awesome-dsh-plugin-entry.yml data/plugins/WilShi__dsh-skill-station.yml
 #   cd awesome-dsh-plugin && npm ci && node scripts/generate-readme.mjs
-#   open a PR with the YAML + regenerated README.md/README.zh.md
+#   open a PR with the YAML and the regenerated registration files
 
 url: https://github.com/WilShi/dsh-skill-station
 name: WilShi/dsh-skill-station
 category: skill
 description:
-  en: 'Sidebar skill hub: scan Claude/Codex/Cursor/Gemini skill directories, one-click import, global/project skill management with toggle and trash, drag-and-drop folder install.'
-  zh: 侧边栏技能站：扫描 Claude/Codex/Cursor/Gemini 技能目录一键导入，管理全局与项目技能（启停、回收站），拖拽文件夹即装。
+  en: 'Sidebar skill hub: browse, search, enable, edit and export DSH skills; one-click import from Claude Code, Codex CLI, Cursor and Gemini CLI; install dropped folders, ZIPs, local paths, or skills from a credential-free public market (skills.sh).'
+  zh: 侧边栏技能站：浏览、搜索、启停、编辑和导出 DSH 技能；从 Claude Code、Codex CLI、Cursor、Gemini CLI 一键导入；支持拖拽文件夹、ZIP、本地路径安装，并可从免账号的公开技能市场（skills.sh）直接安装。

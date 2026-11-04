@@ -1,40 +1,10 @@
 {
   "name": "dsh-skill-station",
-  "version": "0.1.0",
-  "description": "Skill station for DeepSeek Harness: a sidebar hub that scans Claude/Codex/Cursor/Gemini skill libraries, imports skills with one click, manages global and project skills, and installs skill folders by drag-and-drop. · DSH 技能站：侧边栏技能中枢，扫描各家 agent 技能库一键导入，管理全局与项目技能，拖拽文件夹即装。",
-  "type": "module",
-  "main": "lib/index.js",
-  "exports": {
-    ".": "./lib/index.js",
-    "./client": "./client/client.js",
-    "./package.json": "./package.json"
+  "version": "0.2.1",
+  "description": "Skill management for DeepSeek Harness: browse built-in and local skills, import agent skills, and install skills from a credential-free public market (or an employee-scoped Skill Hub). · DSH 技能站：浏览内置与本地技能，一键导入各家 agent 技能，并从公共技能市场或企业内部 Skill Hub 安装技能。",
+  "publishConfig": {
+    "access": "public"
   },
-  "files": [
-    "lib/",
-    "client/client.js",
-    "cordis.patch.yml",
-    "README.md",
-    "README.zh.md",
-    "LICENSE"
-  ],
-  "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/build-client.mjs && node scripts/verify-client.mjs",
-    "test": "vitest run",
-    "prepack": "npm run build && npm run test"
-  },
-  "keywords": [
-    "dsh",
-    "deepseek-harness",
-    "dsh-plugin",
-    "skills",
-    "skill-manager",
-    "agent-skills",
-    "claude",
-    "codex",
-    "cursor",
-    "gemini"
-  ],
-  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/WilShi/dsh-skill-station.git"
@@ -43,35 +13,76 @@
   "bugs": {
     "url": "https://github.com/WilShi/dsh-skill-station/issues"
   },
-  "dsh": {
-    "client": {
-      "platform": "web",
-      "inject": [
-        "@deepseek-ai/dsh-client-runtime",
-        "@deepseek-ai/dsh-client-ui-settings"
-      ]
+  "author": "WilShi",
+  "license": "MIT",
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
     },
-    "bundle": {
-      "patch": "./cordis.patch.yml"
-    }
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/",
+    "cordis.patch.yml",
+    "README.md",
+    "README.zh.md",
+    "MARKET.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": "^22.19.0 || ^24.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node scripts/build-client.mjs && node scripts/verify-client.mjs",
+    "build:host": "tsc -p tsconfig.build.json",
+    "build:client": "node scripts/build-client.mjs && node scripts/verify-client.mjs",
+    "typecheck": "tsc -p tsconfig.build.json --noEmit",
+    "test": "vitest run",
+    "smoke": "node scripts/smoke.mjs"
   },
   "dependencies": {
+    "@deepseek-ai/schemastery": "^3.18.5",
     "unzipper": "^0.12.5",
-    "yaml": "^2.6.1",
+    "yaml": "^2.9.1",
     "yazl": "^3.3.1"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1"
+    "@deepseek-ai/cordis": "^4.0.5"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1",
-    "@types/node": "^22.10.2",
-    "@types/react": "^18.3.14",
+    "@deepseek-ai/cordis": "^4.0.5",
+    "@deepseek-ai/dsh-client-locale": "^0.2.1-rc.5",
+    "@deepseek-ai/dsh-client-ui-renderer": "^0.2.1-rc.5",
+    "@deepseek-ai/dsh-client-ui-settings": "^0.2.1-rc.5",
+    "@deepseek-ai/dsh-client-ui-sidebar": "^0.2.1-rc.5",
+    "@deepseek-ai/dsh-client-ui-slots": "^0.2.1-rc.5",
+    "@deepseek-ai/dsh-host-webserver": "^0.2.1-rc.5",
+    "@types/node": "^22.20.1",
     "@types/unzipper": "^0.10.11",
-    "@types/yazl": "^3.3.1",
-    "esbuild": "^0.24.2",
+    "@types/yazl": "^3.3.0",
+    "esbuild": "^0.21.5",
     "react": "^18.3.1",
-    "typescript": "^5.7.2",
+    "react-dom": "^18.3.1",
+    "typescript": "^5.9.3",
     "vitest": "^2.1.8"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
   }
 }
