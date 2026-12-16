@@ -20,6 +20,8 @@
  * catalog identity, which is exactly what the install pipeline validates.
  */
 
+import { lookup as dnsLookup } from 'node:dns/promises'
+import { isIP } from 'node:net'
 import { gunzipSync } from 'node:zlib'
 import { Open } from 'unzipper'
 import { ZipFile } from 'yazl'
@@ -98,7 +100,7 @@ export interface ExternalSkillEntry {
   /** Publisher / repository owner. */
   readonly publisher?: string
   readonly tags: readonly string[]
-  readonly downloads: number
+  readonly downloads?: number
   readonly publishedAt?: string
   readonly source: ExternalSkillSource
 }
@@ -122,6 +124,8 @@ export interface ExternalMarketConfigInput {
   readonly catalogCacheTtlMs?: number
   /** Registry pages walked per browse request. */
   readonly maxPages?: number
+  /** Restrict custom sources to public HTTPS destinations and safe redirects. */
+  readonly publicOnly?: boolean
 }
 
 /** Validated immutable configuration retained by one client. */
@@ -134,6 +138,7 @@ export interface ResolvedExternalMarketConfig {
   readonly maxAttempts: number
   readonly catalogCacheTtlMs: number
   readonly maxPages: number
+  readonly publicOnly: boolean
 }
 
 type PlainObject = Record<string, unknown>
@@ -142,23 +147,66 @@ function plainObject(value: unknown): value is PlainObject {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function requiredUrl(value: unknown, label: string): string {
+function privateIpv4(hostname: string): boolean {
+  const parts = hostname.split('.').map(Number)
+  if (parts.length !== 4 || parts.some(part => !Number.isInteger(part) || part < 0 || part > 255)) return false
+  const [a = 0, b = 0] = parts
+  return a === 0 || a === 10 || a === 127 || a >= 224
+    || (a === 100 && b >= 64 && b <= 127)
+    || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168)
+    || (a === 192 && b === 0)
+    || (a === 198 && (b === 18 || b === 19 || b === 51))
+    || (a === 203 && b === 0)
+}
+
+function privateHost(value: string): boolean {
+  const hostname = value.toLowerCase()
+  if (hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.endsWith('.local') || hostname.endsWith('.internal')) return true
+  if (!hostname.includes('.') && !hostname.includes(':')) return true
+  if (isIP(hostname) === 4) return privateIpv4(hostname)
+  if (hostname.startsWith('[') && hostname.endsWith(']')) {
+    const address = hostname.slice(1, -1)
+    if (address === '::' || address === '::1') return true
+    if (/^(?:f[cd]|fe[89ab]|ff)/u.test(address)) return true
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/u.exec(address)
+    if (mapped !== null) return privateIpv4(mapped[1] ?? '')
+    const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/u.exec(address)
+    if (mappedHex !== null) {
+      const high = Number.parseInt(mappedHex[1] ?? '0', 16)
+      const low = Number.parseInt(mappedHex[2] ?? '0', 16)
+      return privateIpv4(`${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`)
+    }
+  }
+  return false
+}
+
+/** Validate a configured or discovered URL, optionally requiring a public HTTPS target. */
+export function validateExternalMarketUrl(value: unknown, label: string, publicOnly = false, base = false): string {
   if (typeof value !== 'string' || value.trim() === '') {
     throw new SkillHubError('NOT_CONFIGURED', `${label} is not configured`)
   }
-  let parsed
+  let parsed: URL
   try {
     parsed = new URL(value.trim())
   } catch {
     throw new SkillHubError('INVALID_CONFIG', `${label} is invalid`)
   }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new SkillHubError('INVALID_CONFIG', `${label} must be an HTTP(S) URL`)
+  if (parsed.protocol !== 'https:' && !(!publicOnly && parsed.protocol === 'http:')) {
+    throw new SkillHubError('INVALID_CONFIG', `${label} must use HTTPS`)
   }
-  if (parsed.username !== '' || parsed.password !== '' || parsed.search !== '' || parsed.hash !== '') {
-    throw new SkillHubError('INVALID_CONFIG', `${label} must not contain credentials, a query, or a fragment`)
+  if (parsed.username !== '' || parsed.password !== '' || parsed.hash !== '' || (base && parsed.search !== '')) {
+    throw new SkillHubError('INVALID_CONFIG', `${label} contains forbidden URL components`)
   }
-  return parsed.href.replace(/\/+$/, '')
+  if (publicOnly && privateHost(parsed.hostname)) {
+    throw new SkillHubError('INVALID_CONFIG', `${label} must not target a private or local address`)
+  }
+  return base ? parsed.href.replace(/\/+$/, '') : parsed.href
+}
+
+function requiredUrl(value: unknown, label: string, publicOnly = false): string {
+  return validateExternalMarketUrl(value, label, publicOnly, true)
 }
 
 function boundedInteger(value: unknown, fallback: number, maximum: number, label: string): number {
@@ -187,13 +235,14 @@ function defaultBaseUrl(mode: ExternalMarketMode): string {
 export function resolveExternalMarketConfig(config: ExternalMarketConfigInput = {}): ResolvedExternalMarketConfig {
   return Object.freeze({
     mode: resolvedMode(config.mode),
-    baseUrl: requiredUrl(config.baseUrl ?? defaultBaseUrl(resolvedMode(config.mode)), 'market source URL'),
-    catalogUrl: requiredUrl(config.catalogUrl ?? PUBLIC_CATALOG_URL, 'market catalog URL'),
-    npmRegistry: requiredUrl(config.npmRegistry ?? PUBLIC_NPM_REGISTRY, 'npm registry URL'),
+    baseUrl: requiredUrl(config.baseUrl ?? defaultBaseUrl(resolvedMode(config.mode)), 'market source URL', config.publicOnly === true),
+    catalogUrl: requiredUrl(config.catalogUrl ?? PUBLIC_CATALOG_URL, 'market catalog URL', config.publicOnly === true),
+    npmRegistry: requiredUrl(config.npmRegistry ?? PUBLIC_NPM_REGISTRY, 'npm registry URL', config.publicOnly === true),
     timeoutMs: boundedInteger(config.timeoutMs, EXTERNAL_CATALOG_TIMEOUT_MS, 120_000, 'timeoutMs'),
     maxAttempts: boundedInteger(config.maxAttempts, EXTERNAL_CATALOG_MAX_ATTEMPTS, 5, 'maxAttempts'),
     catalogCacheTtlMs: boundedInteger(config.catalogCacheTtlMs, EXTERNAL_CATALOG_TTL_MS, 24 * 60 * 60 * 1000, 'catalogCacheTtlMs'),
     maxPages: boundedInteger(config.maxPages, REGISTRY_MAX_PAGES, 64, 'maxPages'),
+    publicOnly: config.publicOnly === true,
   })
 }
 
@@ -403,12 +452,12 @@ export function normalizeCatalog(value: unknown): ExternalSkillEntry[] {
       version: text(row.version ?? row.latestVersion ?? row.latest_version, 128) ?? 'latest',
       ...(publisher === undefined ? {} : { publisher }),
       tags: stringTags(row.tags),
-      downloads: positiveInteger(row.downloads) ?? positiveInteger(row.stars) ?? 0,
+      ...((positiveInteger(row.downloads) ?? positiveInteger(row.stars)) === undefined ? {} : { downloads: positiveInteger(row.downloads) ?? positiveInteger(row.stars) }),
       ...(publishedAt === undefined ? {} : { publishedAt }),
       source,
     }))
   }
-  entries.sort((a, b) => b.downloads - a.downloads || a.id.localeCompare(b.id))
+  entries.sort((a, b) => (b.downloads ?? 0) - (a.downloads ?? 0) || a.id.localeCompare(b.id))
   return entries
 }
 
@@ -453,7 +502,7 @@ export function toMarketRecord(entry: ExternalSkillEntry): Record<string, unknow
     category: 'skill',
     tags: [...entry.tags],
     ...(entry.publisher === undefined ? {} : { ownerName: entry.publisher }),
-    downloadCount: entry.downloads,
+    ...(entry.downloads === undefined ? {} : { downloadCount: entry.downloads }),
     status: 'published',
     type: 1,
     permission: { role: 'user' },
@@ -486,7 +535,7 @@ export function normalizeRegistryItem(value: unknown): ExternalSkillEntry | unde
     version: text(value.version, 128) ?? latest ?? 'latest',
     publisher: owner,
     tags: stringTags(value.topics ?? value.tags),
-    downloads: positiveInteger(stats?.downloads) ?? positiveInteger(value.downloads) ?? 0,
+    ...((positiveInteger(stats?.downloads) ?? positiveInteger(value.downloads)) === undefined ? {} : { downloads: positiveInteger(stats?.downloads) ?? positiveInteger(value.downloads) }),
     ...(updatedAt === undefined ? {} : { publishedAt: updatedAt }),
     source,
   })
@@ -708,6 +757,7 @@ export interface ExternalMarketClientOptions {
   readonly config?: ExternalMarketConfigInput
   readonly fetchImpl?: MarketFetch
   readonly now?: () => number
+  readonly lookup?: MarketLookup
 }
 
 /** Non-secret client status returned to the local renderer API. */
@@ -719,39 +769,70 @@ export interface ExternalMarketDescription {
   readonly source: string
 }
 
-async function fetchBounded(fetchImpl: MarketFetch, url: string, options: {
+export type MarketLookup = (hostname: string) => Promise<Array<{ address: string }>>
+
+interface BoundedFetchOptions {
   readonly timeoutMs: number
   readonly maxBytes: number
   readonly accept: string
   readonly method?: 'GET' | 'POST'
   readonly body?: string
-}): Promise<Uint8Array> {
+  readonly publicOnly: boolean
+  readonly lookup?: MarketLookup
+}
+
+async function fetchBounded(fetchImpl: MarketFetch, url: string, options: BoundedFetchOptions): Promise<Uint8Array> {
   const controller = new AbortController()
   const timer = setTimeout(() => { controller.abort(new Error('market request timed out')) }, options.timeoutMs)
+  let current = url
+  let redirects = 0
   try {
-    const response = await fetchImpl(url, {
-      method: options.method ?? 'GET',
-      headers: {
-        Accept: options.accept,
-        ...(options.body === undefined ? {} : { 'Content-Type': 'application/json' }),
-      },
-      ...(options.body === undefined ? {} : { body: options.body }),
-      redirect: 'follow',
-      signal: controller.signal,
-    })
-    if (!response.ok) {
-      try {
-        await response.body?.cancel()
-      } catch {
-        // Best effort only; upstream bodies are never surfaced.
+    for (;;) {
+      current = validateExternalMarketUrl(current, 'market request URL', options.publicOnly)
+      const parsed = new URL(current)
+      const bareHostname = parsed.hostname.startsWith('[') ? parsed.hostname.slice(1, -1) : parsed.hostname
+      if (options.publicOnly && options.lookup !== undefined && isIP(bareHostname) === 0) {
+        const addresses = await options.lookup(bareHostname)
+        if (addresses.length === 0 || addresses.some(({ address }) => privateHost(isIP(address) === 6 ? `[${address}]` : address))) {
+          throw new SkillHubError('INVALID_CONFIG', 'market request URL resolves to a private or local address')
+        }
       }
-      if (response.status === 404) throw new SkillHubError('NOT_FOUND', 'The market resource was not found', { status: 404 })
-      if (response.status === 409) throw new SkillHubError('INVALID_ARGUMENT', 'The market could not resolve this identity', { status: 409 })
-      if (response.status === 429) throw new SkillHubError('RATE_LIMITED', 'The market rate limit was reached', { status: 429 })
-      if (response.status >= 500) throw new SkillHubError('UPSTREAM_UNAVAILABLE', 'The market is temporarily unavailable', { status: response.status, retryable: true })
-      throw new SkillHubError('UPSTREAM_REJECTED', `The market rejected the request (HTTP ${String(response.status)})`, { status: response.status })
+      const response = await fetchImpl(current, {
+        method: options.method ?? 'GET',
+        headers: {
+          Accept: options.accept,
+          ...(options.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        },
+        ...(options.body === undefined ? {} : { body: options.body }),
+        redirect: 'manual',
+        signal: controller.signal,
+      })
+      const location = response.headers.get('location')
+      if (response.status >= 300 && response.status < 400 && location !== null) {
+        try {
+          await response.body?.cancel()
+        } catch {
+          // Redirect responses are discarded without reading upstream content.
+        }
+        if (redirects >= 3) throw new SkillHubError('UPSTREAM_REJECTED', 'The market returned too many redirects')
+        current = new URL(location, current).href
+        redirects += 1
+        continue
+      }
+      if (!response.ok) {
+        try {
+          await response.body?.cancel()
+        } catch {
+          // Best effort only; upstream bodies are never surfaced.
+        }
+        if (response.status === 404) throw new SkillHubError('NOT_FOUND', 'The market resource was not found', { status: 404 })
+        if (response.status === 409) throw new SkillHubError('INVALID_ARGUMENT', 'The market could not resolve this identity', { status: 409 })
+        if (response.status === 429) throw new SkillHubError('RATE_LIMITED', 'The market rate limit was reached', { status: 429 })
+        if (response.status >= 500) throw new SkillHubError('UPSTREAM_UNAVAILABLE', 'The market is temporarily unavailable', { status: response.status, retryable: true })
+        throw new SkillHubError('UPSTREAM_REJECTED', `The market rejected the request (HTTP ${String(response.status)})`, { status: response.status })
+      }
+      return await readSkillHubResponse(response, options.maxBytes)
     }
-    return await readSkillHubResponse(response, options.maxBytes)
   } catch (error) {
     if (error instanceof SkillHubError) throw error
     if (controller.signal.aborted) throw new SkillHubError('UPSTREAM_TIMEOUT', 'The market request timed out', { retryable: true })
@@ -796,7 +877,6 @@ export function skillsShEntryFromUrl(value: string): ExternalSkillEntry | undefi
     version: 'latest',
     publisher: `${owner}/${repo}`,
     tags: [],
-    downloads: 0,
     source,
   })
 }
@@ -814,7 +894,7 @@ export function skillsShEntryFromSearch(value: unknown): ExternalSkillEntry | un
   const parsed = parseRepository(source)
   if (parsed === undefined) return undefined
   if (safeSegment(skillId, 'skill') === undefined) return undefined
-  const installs = positiveInteger(value.installs) ?? positiveInteger(value.downloads) ?? 0
+  const installs = positiveInteger(value.installs) ?? positiveInteger(value.downloads)
   const resolved: ExternalSkillSource = { kind: 'skills-sh', owner: parsed.owner, repo: parsed.repo, skillId }
   return Object.freeze({
     id: skillsShId(parsed.owner, parsed.repo, skillId),
@@ -822,7 +902,7 @@ export function skillsShEntryFromSearch(value: unknown): ExternalSkillEntry | un
     version: 'latest',
     publisher: source,
     tags: [],
-    downloads: installs,
+    ...(installs === undefined ? {} : { downloads: installs }),
     source: resolved,
   })
 }
@@ -840,6 +920,7 @@ export class ExternalMarketClient {
   readonly #config: ResolvedExternalMarketConfig
   readonly #fetch: MarketFetch
   readonly #now: () => number
+  readonly #lookup: MarketLookup | undefined
   /** Registry entries walked so far, in cursor order. */
   #registryEntries: ExternalSkillEntry[] = []
   /** Cursor that yields the page after {@link #registryEntries}. */
@@ -858,6 +939,9 @@ export class ExternalMarketClient {
     if (typeof fetchImpl !== 'function') throw new SkillHubError('INVALID_CONFIG', 'A fetch implementation is required')
     this.#fetch = fetchImpl
     this.#now = options.now ?? Date.now
+    this.#lookup = options.lookup ?? (this.#config.publicOnly && options.fetchImpl === undefined
+      ? async hostname => dnsLookup(hostname, { all: true, verbatim: true })
+      : undefined)
   }
 
   /**
@@ -872,6 +956,22 @@ export class ExternalMarketClient {
       hasUserId: false,
       source: this.#config.mode === 'catalog' ? this.#config.catalogUrl : this.#config.baseUrl,
     })
+  }
+
+  #fetchBounded(url: string, options: Omit<BoundedFetchOptions, 'publicOnly' | 'lookup'>): Promise<Uint8Array> {
+    return fetchBounded(this.#fetch, url, { ...options, publicOnly: this.#config.publicOnly, lookup: this.#lookup })
+  }
+
+  /** Invalidate only this client's catalog state, retaining no cross-source state. */
+  clearCatalogCache(): void {
+    this.#registryEntries = []
+    this.#registryCursor = undefined
+    this.#registryExhausted = false
+    this.#registryAt = 0
+    this.#catalogEntries = undefined
+    this.#catalogAt = 0
+    this.#skillsShEntries = []
+    this.#skillsShAt = 0
   }
 
   #warm(): boolean {
@@ -904,7 +1004,7 @@ export class ExternalMarketClient {
     if (entry.source.kind === 'registry') {
       const query = new URLSearchParams({ owner: entry.source.owner, slug: entry.source.slug })
       if (version !== '' && version !== 'latest') query.set('version', version)
-      return fetchBounded(this.#fetch, `${this.#config.baseUrl}${REGISTRY_DOWNLOAD_PATH}?${query.toString()}`, {
+      return this.#fetchBounded(`${this.#config.baseUrl}${REGISTRY_DOWNLOAD_PATH}?${query.toString()}`, {
         timeoutMs,
         maxBytes,
         accept: 'application/zip',
@@ -914,14 +1014,14 @@ export class ExternalMarketClient {
       // skills.sh indexes GitHub repositories; the skill payload is the
       // repository's own archive, so no proxy or token is involved.
       const url = `https://codeload.github.com/${encodeURIComponent(entry.source.owner)}/${encodeURIComponent(entry.source.repo)}/zip/HEAD`
-      return fetchBounded(this.#fetch, url, { timeoutMs, maxBytes, accept: 'application/zip' })
+      return this.#fetchBounded(url, { timeoutMs, maxBytes, accept: 'application/zip' })
     }
     if (entry.source.kind === 'github') {
       const url = `https://codeload.github.com/${encodeURIComponent(entry.source.owner)}/${encodeURIComponent(entry.source.repo)}/zip/HEAD`
-      return fetchBounded(this.#fetch, url, { timeoutMs, maxBytes, accept: 'application/zip' })
+      return this.#fetchBounded(url, { timeoutMs, maxBytes, accept: 'application/zip' })
     }
     if (entry.source.kind === 'archive') {
-      return fetchBounded(this.#fetch, entry.source.url, {
+      return this.#fetchBounded(entry.source.url, {
         timeoutMs,
         maxBytes,
         accept: 'application/zip, application/gzip, application/octet-stream',
@@ -929,7 +1029,7 @@ export class ExternalMarketClient {
     }
     const packageName = entry.source.package
     const metadataUrl = `${this.#config.npmRegistry}/${packageName.startsWith('@') ? packageName.replace('/', '%2f') : packageName}`
-    const metadata = decodeJson(await fetchBounded(this.#fetch, metadataUrl, {
+    const metadata = decodeJson(await this.#fetchBounded(metadataUrl, {
       timeoutMs,
       maxBytes,
       accept: 'application/json',
@@ -943,7 +1043,7 @@ export class ExternalMarketClient {
     const manifest = pinned === undefined ? undefined : versions[pinned]
     const tarball = plainObject(manifest) && plainObject(manifest.dist) ? text(manifest.dist.tarball, 2048) : undefined
     if (tarball === undefined) throw new SkillHubError('NOT_FOUND', 'The npm package for this skill publishes no tarball')
-    return fetchBounded(this.#fetch, tarball, {
+    return this.#fetchBounded(tarball, {
       timeoutMs,
       maxBytes,
       accept: 'application/gzip, application/octet-stream',
@@ -953,7 +1053,7 @@ export class ExternalMarketClient {
   async #registryPage(cursor: string | undefined): Promise<{ items: ExternalSkillEntry[]; cursor: string | undefined }> {
     const query = new URLSearchParams({ limit: String(REGISTRY_PAGE_SIZE) })
     if (cursor !== undefined) query.set('cursor', cursor)
-    const bytes = await this.#retry(async () => fetchBounded(this.#fetch, `${this.#config.baseUrl}${REGISTRY_CATALOG_PATH}?${query.toString()}`, {
+    const bytes = await this.#retry(async () => this.#fetchBounded(`${this.#config.baseUrl}${REGISTRY_CATALOG_PATH}?${query.toString()}`, {
       timeoutMs: this.#config.timeoutMs,
       maxBytes: EXTERNAL_CATALOG_MAX_BYTES,
       accept: 'application/json',
@@ -1000,7 +1100,7 @@ export class ExternalMarketClient {
     const warm = this.#skillsShAt > 0 && this.#now() - this.#skillsShAt < this.#config.catalogCacheTtlMs
     if (warm && this.#skillsShEntries.length > 0) return this.#skillsShEntries
     const readXml = async (url: string): Promise<string> => {
-      const bytes = await fetchBounded(this.#fetch, url, {
+      const bytes = await this.#fetchBounded(url, {
         timeoutMs: this.#config.timeoutMs,
         maxBytes: EXTERNAL_CATALOG_MAX_BYTES,
         accept: 'application/xml, text/xml',
@@ -1031,7 +1131,7 @@ export class ExternalMarketClient {
   /** Keyword search against the skills.sh search endpoint. */
   async #skillsShSearch(keyword: string): Promise<ExternalSkillEntry[]> {
     const query = new URLSearchParams({ q: keyword })
-    const bytes = await this.#retry(async () => fetchBounded(this.#fetch, `${this.#config.baseUrl}${SKILLS_SH_SEARCH_PATH}?${query.toString()}`, {
+    const bytes = await this.#retry(async () => this.#fetchBounded(`${this.#config.baseUrl}${SKILLS_SH_SEARCH_PATH}?${query.toString()}`, {
       timeoutMs: this.#config.timeoutMs,
       maxBytes: EXTERNAL_CATALOG_MAX_BYTES,
       accept: 'application/json',
@@ -1048,7 +1148,7 @@ export class ExternalMarketClient {
 
   async #catalog(): Promise<ExternalSkillEntry[]> {
     if (this.#catalogEntries !== undefined && this.#warm()) return this.#catalogEntries
-    const bytes = await this.#retry(async () => fetchBounded(this.#fetch, this.#config.catalogUrl, {
+    const bytes = await this.#retry(async () => this.#fetchBounded(this.#config.catalogUrl, {
       timeoutMs: this.#config.timeoutMs,
       maxBytes: EXTERNAL_CATALOG_MAX_BYTES,
       accept: 'application/json',
@@ -1061,7 +1161,7 @@ export class ExternalMarketClient {
 
   async #registrySearch(keyword: string): Promise<ExternalSkillEntry[]> {
     const query = new URLSearchParams({ q: keyword, limit: String(REGISTRY_SEARCH_LIMIT) })
-    const bytes = await this.#retry(async () => fetchBounded(this.#fetch, `${this.#config.baseUrl}${REGISTRY_SEARCH_PATH}?${query.toString()}`, {
+    const bytes = await this.#retry(async () => this.#fetchBounded(`${this.#config.baseUrl}${REGISTRY_SEARCH_PATH}?${query.toString()}`, {
       timeoutMs: this.#config.timeoutMs,
       maxBytes: EXTERNAL_CATALOG_MAX_BYTES,
       accept: 'application/json',
@@ -1125,8 +1225,7 @@ export class ExternalMarketClient {
     }
     const split = splitRegistryId(id)
     if (split === undefined) throw new SkillHubError('NOT_FOUND', 'The requested market skill was not found', { status: 404 })
-    const bytes = await this.#retry(async () => fetchBounded(
-      this.#fetch,
+    const bytes = await this.#retry(async () => this.#fetchBounded(
       `${this.#config.baseUrl}/api/v1/skills/${encodeURIComponent(split.slug)}?owner=${encodeURIComponent(split.owner)}`,
       { timeoutMs: this.#config.timeoutMs, maxBytes: EXTERNAL_CATALOG_MAX_BYTES, accept: 'application/json' },
     ))
@@ -1180,8 +1279,7 @@ export class ExternalMarketClient {
       id,
       version: 'latest',
       tags: [],
-      downloads: 0,
-      source,
+        source,
     })
   }
 
@@ -1193,8 +1291,7 @@ export class ExternalMarketClient {
       version: 'latest',
       publisher: `${split.owner}/${split.repo}`,
       tags: [],
-      downloads: 0,
-      source,
+        source,
     })
   }
 }

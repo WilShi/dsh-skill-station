@@ -1,9 +1,12 @@
 /** English copy for Skill Station. */
+import { marketEn, marketZh } from './market-locales.ts'
+
 export const en = {
+  ...marketEn,
   locale: 'en-US',
   nav: 'Skill Station',
   close: 'Close',
-  version: 'dsh-skill-station 0.2.1-rc.3',
+  version: 'dsh-skill-station 0.4.0',
   tabLibrary: 'Library',
   tabMarket: 'Skill market',
   tabImport: 'Import',
@@ -201,6 +204,9 @@ export const en = {
   scanFailed: 'Scan failed (HTTP {status})',
   importFailed: 'Import failed (HTTP {status})',
   importDescription: 'Read-only scan of Claude Code, Codex, Cursor, and Gemini skill directories.',
+  importNothingFound: 'No importable skill directories found on this machine yet.',
+  imported: 'imported',
+  importEmptySources: 'No skills found in: {sources}',
   importResult: 'Import results',
   scanStart: 'Select Scan again to start.',
   sourceSkillCount: '{label} / {count} skills',
@@ -225,7 +231,8 @@ export type SkillStationLocaleKey = keyof typeof en
 
 /** Chinese copy for Skill Station. */
 export const zh: Record<SkillStationLocaleKey, string> = {
-  locale: 'zh-CN', nav: '技能站', close: '关闭', version: 'dsh-skill-station 0.2.1-rc.3',
+  ...marketZh,
+  locale: 'zh-CN', nav: '技能站', close: '关闭', version: 'dsh-skill-station 0.4.0',
   tabLibrary: '技能库', tabMarket: 'Skill 市场', tabImport: '导入技能', tabInstall: '安装技能', tabTrash: '回收站',
   scope: '作用域', scopeGlobal: '全局（用户技能）', rootUserDsh: '全局 ~/.dsh/skills', rootUserAgents: '共享 ~/.agents/skills',
   rootProjectDsh: '项目 .dsh/skills', rootProjectAgents: '项目 .agents/skills', target: '目标', targetTitle: '安装目标', conflictTitle: '同名冲突策略',
@@ -266,7 +273,7 @@ export const zh: Record<SkillStationLocaleKey, string> = {
   marketReady: '市场已连接', marketTest: '测试环境', marketIdentity: '用户身份已映射', marketPublicProvider: '公开目录', marketSearch: '搜索 Skill 名称或描述', marketOwner: '负责人：{owner}',
   marketAuthorization: '该 Skill 需要授权。', marketPermissionLink: '前往 Skill Hub 申请', marketInvalidIdentity: '该 Skill 名称不符合下载接口规范，暂无法安装',
   marketVersionLabel: '{name} 版本', marketNoVersion: '未提供', marketAllLoaded: '已加载全部 {count} 个 Skill',
-  scanFailed: '扫描失败（HTTP {status}）', importFailed: '导入失败（HTTP {status}）', importDescription: '只读扫描 Claude Code / Codex / Cursor / Gemini 的技能目录。', importResult: '导入结果',
+  scanFailed: '扫描失败（HTTP {status}）', importFailed: '导入失败（HTTP {status}）', importDescription: '只读扫描 Claude Code / Codex / Cursor / Gemini 的技能目录。', importNothingFound: '本机还没有可导入的技能目录。', imported: '已导入', importEmptySources: '未发现技能：{sources}', importResult: '导入结果',
   scanStart: '点击「重新扫描」开始', sourceSkillCount: '{label} · {count} 个技能', noSkillsMissing: '未发现技能（目录不存在）', noSkillsEmpty: '未发现技能（目录为空）', nameConflict: '已存在同名',
   dropHint: '也可以选择文件夹或 ZIP；确认后才会安装。', selectFolder: '选择文件夹', selectZip: '选择 ZIP',
   confirmZipHint: '服务端将解压并校验其中的 SKILL.md；安装前请确认来源可信。', confirmFilesHint: '技能名取自 SKILL.md frontmatter 的 name 字段；安装前请确认来源可信。',

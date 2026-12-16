@@ -33,7 +33,16 @@ import {
   type SkillHubDescription,
   type SkillHubSearchOptions,
 } from './skillhub.js'
-import { createExternalMarketClient, type ExternalMarketConfigInput } from './external-market.js'
+import { createExternalMarketClient } from './external-market.js'
+import { MarketArchiveCache, inspectMarketArchive } from './market-inspection.js'
+import {
+  MarketSourceError,
+  MarketSourceStore,
+  normalizeBuiltInMarketSource,
+  toMarketSourceSummary,
+  type MarketSource,
+  type MarketSourceSummary,
+} from './market-sources.js'
 import { emptyTrash, listTrash, moveToTrash, restoreTrash } from './trash.js'
 import { zipToUploadFiles } from './zip.js'
 
@@ -97,6 +106,7 @@ interface SkillRegistryLike {
 
 interface SkillHubClientLike {
   describe?(): Partial<SkillHubDescription>
+  clearCatalogCache?(): void
   searchSkills(options?: SkillHubSearchOptions): Promise<Record<string, unknown>[]>
   getSkillDetail(skillName: string): Promise<Record<string, unknown>>
   downloadSkill(skillName: string, version: string): Promise<Uint8Array>
@@ -111,6 +121,11 @@ export interface StationContextLike {
 /** Host-only collaborators injected by composition tests or a managed deployment. */
 export interface StationDependencies {
   readonly skillHubClient?: SkillHubClientLike
+  /** Optional per-source factory used by deterministic Host composition tests. */
+  readonly marketClientFactory?: (source: MarketSource) => SkillHubClientLike
+  /** Injected transport for loopback tests; production uses global fetch. */
+  readonly fetchImpl?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>
+  readonly now?: () => number
 }
 
 /**
@@ -152,26 +167,72 @@ export function makeApiHandler(
 
   const skillRegistry = (): SkillRegistryLike | undefined => ctx.get('skills') as SkillRegistryLike | undefined
 
-  const marketProvider = config.market?.provider ?? 'external'
-  const marketRecordProvider = MARKET_PROVIDER_RECORD[marketProvider]
-  let resolvedMarketClient: SkillHubClientLike | undefined
-  let marketIdentitySource: string | undefined
-  const marketClient = (): SkillHubClientLike => {
-    if (dependencies.skillHubClient !== undefined) {
-      marketIdentitySource = 'host-service'
-      return dependencies.skillHubClient
+  const trustedMarketSettings = trustedSkillHubSettings(config.skillHub)
+  const marketSources = new MarketSourceStore({
+    builtIn: normalizeBuiltInMarketSource(
+      config.market,
+      config.skillHub,
+      trustedMarketSettings.environment,
+      trustedMarketSettings.userIdSource,
+    ),
+  })
+  const marketClients = new Map<string, SkillHubClientLike>()
+  const marketSourceStates = new Map<string, { status: 'configured' | 'ready' | 'error'; statusDetail?: string }>()
+  const marketArchives = new MarketArchiveCache({ now: dependencies.now })
+
+  const newMarketClient = (source: MarketSource): SkillHubClientLike => {
+    if (source.builtIn && dependencies.skillHubClient !== undefined) return dependencies.skillHubClient
+    if (dependencies.marketClientFactory !== undefined) return dependencies.marketClientFactory(source)
+    if (source.kind === 'htsc') {
+      return createSkillHubClient({
+        config: source.skillHub ?? {},
+        env: source.environment,
+        fetchImpl: dependencies.fetchImpl,
+      })
     }
-    if (resolvedMarketClient === undefined) {
-      if (marketProvider === 'external') {
-        resolvedMarketClient = createExternalMarketClient({ config: externalMarketConfig(config.market) })
-      } else {
-        const settings = trustedSkillHubSettings(config.skillHub)
-        marketIdentitySource = settings.userIdSource
-        resolvedMarketClient = createSkillHubClient({ config: settings.config, env: settings.environment })
-      }
-    }
-    return resolvedMarketClient
+    return createExternalMarketClient({
+      config: source.external,
+      fetchImpl: dependencies.fetchImpl,
+      now: dependencies.now,
+    })
   }
+
+  const marketClient = (source: MarketSource): SkillHubClientLike => {
+    const cached = marketClients.get(source.id)
+    if (cached !== undefined) return cached
+    const client = newMarketClient(source)
+    if (source.id !== 'draft') marketClients.set(source.id, client)
+    return client
+  }
+
+  const sourceSummary = (source: MarketSource): MarketSourceSummary => {
+    let configured = true
+    let testMode: boolean | undefined
+    try {
+      const description = marketClient(source).describe?.() ?? { configured: true }
+      const isExternal = source.kind !== 'htsc'
+      configured = isExternal
+        ? true
+        : source.builtIn && dependencies.skillHubClient !== undefined
+          ? description.hasUserId !== false
+          : description.hasUserId === true
+      testMode = isExternal ? undefined : description.environment !== 'prd'
+    } catch (error) {
+      const mapped = publicMarketError(error)
+      return toMarketSourceSummary(source, { status: 'error', statusDetail: mapped.message }, false)
+    }
+    return toMarketSourceSummary(
+      source,
+      marketSourceStates.get(source.id) ?? { status: 'configured' },
+      configured,
+      testMode,
+    )
+  }
+
+  const sourceSummaries = (items: MarketSource[]): MarketSourceSummary[] => items.map(sourceSummary)
+
+  const marketRecordProvider = (source: MarketSource): string =>
+    source.kind === 'htsc' ? MARKET_PROVIDER_RECORD.htsc : MARKET_PROVIDER_RECORD.external
 
   const knownMarketWorkspace = (requested: unknown): string | undefined => {
     if (requested === undefined) return undefined
@@ -182,6 +243,28 @@ export function makeApiHandler(
     if (match === undefined) throw new ApiError(400, 'UNKNOWN_WORKSPACE', 'unknown workspace')
     return match
   }
+
+  const authorizeMarketDownload = async (source: MarketSource, skillName: string, version: string) => {
+    const client = marketClient(source)
+    const record = await client.getSkillDetail(skillName)
+    if (record.skillName !== skillName) {
+      throw new ApiError(502, 'SKILL_IDENTITY_MISMATCH', 'The market returned a different skill identity')
+    }
+    if (!canDownloadMarketSkill(record.type, record.permission)) {
+      throw new ApiError(403, 'AUTHORIZATION_REQUIRED', 'This Skill requires authorization before it can be installed')
+    }
+    if (!marketSkillVersions(record).has(version)) {
+      throw new ApiError(404, 'VERSION_NOT_FOUND', 'The requested Skill version is not available')
+    }
+    return { client, record }
+  }
+
+  const canonicalMarketArchive = (
+    source: MarketSource,
+    client: SkillHubClientLike,
+    skillName: string,
+    version: string,
+  ): Promise<Uint8Array> => marketArchives.get(source.id, skillName, version, () => client.downloadSkill(skillName, version))
 
   const moveInstalledSkillToTrash = async (path: string, name: string, rootId: string): Promise<() => Promise<void>> => {
     const trashId = await moveToTrash(path, name, rootId)
@@ -200,31 +283,44 @@ export function makeApiHandler(
         return
       }
       if (req.method === 'GET') {
+        if (path === '/market/sources') {
+          const { items, activeSourceId } = await marketSources.list()
+          sendJson(res, 200, { items: sourceSummaries(items), activeSourceId })
+          return
+        }
         if (path === '/market/status') {
+          assertMarketStatusQuery(url.searchParams)
+          const source = await marketSources.resolve(url.searchParams.get('sourceId') ?? undefined)
+          const provider = source.kind === 'htsc' ? 'htsc' : 'external'
+          const sourceFields = { sourceId: source.id, sourceKind: source.kind, sourceLabel: source.label }
           try {
-            const description = marketClient().describe?.() ?? { configured: true }
-            // The public market needs no employee identity; a Skill Hub
-            // deployment still requires one before it can scope the catalog.
-            const isExternal = (description.provider ?? marketProvider) === 'external'
+            const description = marketClient(source).describe?.() ?? { configured: true }
+            const isExternal = source.kind !== 'htsc'
             const identityConfigured = isExternal
               ? true
-              : dependencies.skillHubClient !== undefined
+              : source.builtIn && dependencies.skillHubClient !== undefined
                 ? description.hasUserId !== false
                 : description.hasUserId === true
             sendJson(res, 200, {
               configured: identityConfigured,
-              provider: description.provider ?? marketProvider,
+              provider: description.provider ?? provider,
               testMode: !isExternal && description.environment !== 'prd',
-              ...(identityConfigured ? { userIdSource: description.userIdSource ?? marketIdentitySource } : {}),
+              ...sourceFields,
+              ...(identityConfigured && (description.userIdSource ?? source.userIdSource) !== undefined
+                ? { userIdSource: description.userIdSource ?? source.userIdSource }
+                : source.builtIn && dependencies.skillHubClient !== undefined && identityConfigured
+                  ? { userIdSource: 'host-service' }
+                  : {}),
             })
             return
           } catch {
-            sendJson(res, 200, { configured: false, provider: marketProvider })
+            sendJson(res, 200, { configured: false, provider, ...sourceFields })
             return
           }
         }
         if (path === '/market/skills') {
           assertMarketQuery(url.searchParams)
+          const source = await marketSources.resolve(url.searchParams.get('sourceId') ?? undefined)
           const page = queryInteger(url.searchParams.get('page'), 1, 1_000_000, 'page')
           const pageSize = queryInteger(url.searchParams.get('pageSize'), 12, 50, 'pageSize')
           const keyword = queryText(url.searchParams.get('keyword'), 512, 'keyword')
@@ -239,13 +335,27 @@ export function makeApiHandler(
             sort: 'downloadCount',
             order: 'desc',
           }
-          const records = await marketClient().searchSkills(search)
+          const client = marketClient(source)
+          if (url.searchParams.get('forceRefresh') === '1') client.clearCatalogCache?.()
+          const records = await client.searchSkills(search)
           sendJson(res, 200, {
             items: records.map(publicMarketSkill),
             page,
             pageSize,
             hasMore: records.length >= pageSize && page < 1_000_000,
+            sourceId: source.id,
           })
+          return
+        }
+        if (path === '/market/detail') {
+          assertMarketDetailQuery(url.searchParams)
+          const source = await marketSources.resolve(url.searchParams.get('sourceId') ?? undefined)
+          const skillName = validateSkillHubPathSegment(url.searchParams.get('skillName'), 'skill name')
+          const version = validateSkillHubPathSegment(url.searchParams.get('version'), 'version')
+          const { client, record } = await authorizeMarketDownload(source, skillName, version)
+          const archive = await canonicalMarketArchive(source, client, skillName, version)
+          const inspection = await inspectMarketArchive(archive, skillName)
+          sendJson(res, 200, { skill: publicMarketSkill(record), inspection })
           return
         }
         if (path === '/roots') {
@@ -367,6 +477,58 @@ export function makeApiHandler(
       const body = await readJsonBody(req, maxBodyBytes)
 
       if (req.method === 'POST') {
+        if (path === '/market/sources') {
+          assertBodyKeys(body, ['label', 'kind', 'location', 'apiToken'], 'market source')
+          const source = await marketSources.add(body)
+          sendJson(res, 200, { source: sourceSummary(source) })
+          return
+        }
+        if (path === '/market/sources/activate') {
+          assertBodyKeys(body, ['sourceId'], 'market source activation')
+          const activeSourceId = await marketSources.activate(body.sourceId)
+          sendJson(res, 200, { activeSourceId })
+          return
+        }
+        if (path === '/market/sources/test') {
+          assertBodyKeys(body, ['sourceId', 'source'], 'market source test')
+          if ((body.sourceId === undefined) === (body.source === undefined)) {
+            throw new ApiError(400, 'INVALID_ARGUMENT', 'Provide either sourceId or an unsaved source')
+          }
+          const saved = body.sourceId !== undefined
+          const source = saved
+            ? await marketSources.resolve(body.sourceId)
+            : marketSources.draft(assertSourceDraftKeys(body.source))
+          try {
+            const client = marketClient(source)
+            client.clearCatalogCache?.()
+            await client.searchSkills({ page: 1, pageSize: 1, sort: 'downloadCount', order: 'desc' })
+            if (saved) marketSourceStates.set(source.id, { status: 'ready' })
+            sendJson(res, 200, {
+              ok: true,
+              checkedAt: new Date().toISOString(),
+              capabilities: ['browse', 'search', 'detail', 'download'],
+            })
+          } catch (error) {
+            const mapped = publicMarketError(error)
+            if (saved) marketSourceStates.set(source.id, { status: 'error', statusDetail: mapped.message })
+            sendJson(res, mapped.status, {
+              ok: false,
+              checkedAt: new Date().toISOString(),
+              code: mapped.code,
+              error: mapped.message,
+            })
+          }
+          return
+        }
+        if (path === '/market/sources/delete') {
+          assertBodyKeys(body, ['sourceId'], 'market source deletion')
+          const result = await marketSources.delete(body.sourceId)
+          marketClients.delete(result.deletedId)
+          marketSourceStates.delete(result.deletedId)
+          marketArchives.deleteSource(result.deletedId)
+          sendJson(res, 200, { items: sourceSummaries(result.items), activeSourceId: result.activeSourceId })
+          return
+        }
         if (path === '/scan') {
           const workspace = knownWorkspace(body.workspace)
           const installed = (await Promise.all(rootsFor(workspace).map(enumerateRoot))).flat()
@@ -459,6 +621,7 @@ export function makeApiHandler(
         }
         if (path === '/market/install') {
           assertMarketInstallBody(body)
+          const source = await marketSources.resolve(body.sourceId)
           const workspace = knownMarketWorkspace(body.workspace)
           const root = rootById(rootsFor(workspace), typeof body.targetRoot === 'string' ? body.targetRoot : '')
           if (root === undefined) {
@@ -478,23 +641,8 @@ export function makeApiHandler(
             sendJson(res, 409, { code: 'RENAME_NOT_SUPPORTED', error: 'Rename conflict handling is not supported for downloaded skills' })
             return
           }
-          const authorizedRecord = await marketClient().getSkillDetail(skillName)
-          if (authorizedRecord.skillName !== skillName) {
-            sendJson(res, 502, { code: 'SKILL_IDENTITY_MISMATCH', error: 'Skill Hub returned a different skill identity' })
-            return
-          }
-          if (!canDownloadMarketSkill(authorizedRecord.type, authorizedRecord.permission)) {
-            sendJson(res, 403, {
-              code: 'AUTHORIZATION_REQUIRED',
-              error: 'This Skill requires authorization in Skill Hub before it can be installed',
-            })
-            return
-          }
-          if (!marketSkillVersions(authorizedRecord).has(version)) {
-            sendJson(res, 404, { code: 'VERSION_NOT_FOUND', error: 'The requested Skill version is not available' })
-            return
-          }
-          const archive = Buffer.from(await marketClient().downloadSkill(skillName, version))
+          const { client } = await authorizeMarketDownload(source, skillName, version)
+          const archive = Buffer.from(await canonicalMarketArchive(source, client, skillName, version))
           if (archive.length < 4 || archive[0] !== 0x50 || archive[1] !== 0x4b || archive[2] !== 0x03 || archive[3] !== 0x04) {
             sendJson(res, 502, { code: 'INVALID_ARCHIVE', error: 'Skill Hub returned an invalid skill archive' })
             return
@@ -537,15 +685,17 @@ export function makeApiHandler(
             sendJson(res, 502, { code: 'INVALID_ARCHIVE', error: 'Skill Hub returned an invalid skill archive' })
             return
           }
-          const sourceConflict = await marketReplacementConflict(root, localName, skillName, conflict, marketRecordProvider)
+          const sourceConflict = await marketReplacementConflict(root, localName, skillName, conflict, source)
           if (sourceConflict !== null) {
             sendJson(res, 409, { code: 'SOURCE_CONFLICT', error: sourceConflict })
             return
           }
           const sha256 = createHash('sha256').update(archive).digest('hex')
           const sourceRecord = {
-            schemaVersion: 1,
-            provider: marketRecordProvider,
+            schemaVersion: 2,
+            provider: marketRecordProvider(source),
+            sourceId: source.id,
+            sourceKind: source.kind,
             skillName,
             version,
             sha256,
@@ -567,7 +717,7 @@ export function makeApiHandler(
             sendJson(res, 422, { code: 'INSTALL_FAILED', error: 'The downloaded skill archive could not be installed' })
             return
           }
-          sendJson(res, 200, { outcome, skillName, localName, version, sha256 })
+          sendJson(res, 200, { outcome, skillName, localName, version, sha256, sourceId: source.id })
           return
         }
         if (path === '/toggle' || path === '/delete') {
@@ -749,19 +899,6 @@ export function makeApiHandler(
   }
 }
 
-function externalMarketConfig(config: MarketConfigInput | undefined): ExternalMarketConfigInput {
-  return {
-    ...(config?.mode === undefined ? {} : { mode: config.mode }),
-    ...(config?.baseUrl === undefined ? {} : { baseUrl: config.baseUrl }),
-    ...(config?.maxPages === undefined ? {} : { maxPages: config.maxPages }),
-    ...(config?.catalogUrl === undefined ? {} : { catalogUrl: config.catalogUrl }),
-    ...(config?.npmRegistry === undefined ? {} : { npmRegistry: config.npmRegistry }),
-    ...(config?.timeoutMs === undefined ? {} : { timeoutMs: config.timeoutMs }),
-    ...(config?.maxAttempts === undefined ? {} : { maxAttempts: config.maxAttempts }),
-    ...(config?.catalogCacheTtlMs === undefined ? {} : { catalogCacheTtlMs: config.catalogCacheTtlMs }),
-  }
-}
-
 interface TrustedSkillHubSettings {
   readonly config: SkillHubConfigInput
   readonly environment: Record<string, string | undefined>
@@ -787,19 +924,47 @@ function trustedSkillHubSettings(config: SkillHubConfigInput | undefined): Trust
   return { config: config ?? {}, environment }
 }
 
-function assertMarketQuery(searchParams: URLSearchParams): void {
-  const allowed = new Set(['page', 'pageSize', 'keyword', 'category', 'secondCategory'])
+function assertQueryKeys(searchParams: URLSearchParams, allowed: Set<string>, label: string): void {
   for (const key of searchParams.keys()) {
     if (!allowed.has(key) || searchParams.getAll(key).length !== 1) {
-      throw new ApiError(400, 'INVALID_ARGUMENT', 'invalid Skill Hub search parameters')
+      throw new ApiError(400, 'INVALID_ARGUMENT', `invalid ${label} parameters`)
     }
   }
 }
 
-function assertMarketInstallBody(body: Record<string, unknown>): void {
-  const allowed = new Set(['skillName', 'version', 'targetRoot', 'conflict', 'workspace'])
+function assertMarketStatusQuery(searchParams: URLSearchParams): void {
+  assertQueryKeys(searchParams, new Set(['sourceId']), 'market status')
+}
+
+function assertMarketDetailQuery(searchParams: URLSearchParams): void {
+  assertQueryKeys(searchParams, new Set(['sourceId', 'skillName', 'version']), 'market detail')
+}
+
+function assertMarketQuery(searchParams: URLSearchParams): void {
+  assertQueryKeys(searchParams, new Set(['sourceId', 'forceRefresh', 'page', 'pageSize', 'keyword', 'category', 'secondCategory']), 'market search')
+  const forceRefresh = searchParams.get('forceRefresh')
+  if (forceRefresh !== null && forceRefresh !== '1') {
+    throw new ApiError(400, 'INVALID_ARGUMENT', 'forceRefresh must be 1')
+  }
+}
+
+function assertBodyKeys(body: Record<string, unknown>, keys: string[], label: string): void {
+  const allowed = new Set(keys)
   for (const key of Object.keys(body)) {
-    if (!allowed.has(key)) throw new ApiError(400, 'INVALID_ARGUMENT', 'invalid Skill Hub install request')
+    if (!allowed.has(key)) throw new ApiError(400, 'INVALID_ARGUMENT', `invalid ${label} request`)
+  }
+}
+
+function assertSourceDraftKeys(value: unknown): Record<string, unknown> {
+  if (!plainObject(value)) throw new ApiError(400, 'INVALID_SOURCE', 'Market source must be an object')
+  assertBodyKeys(value, ['label', 'kind', 'location', 'apiToken'], 'market source')
+  return value
+}
+
+function assertMarketInstallBody(body: Record<string, unknown>): void {
+  assertBodyKeys(body, ['sourceId', 'skillName', 'version', 'targetRoot', 'conflict', 'workspace'], 'Skill Hub install')
+  if (typeof body.sourceId !== 'string' || body.sourceId === '') {
+    throw new ApiError(400, 'INVALID_SOURCE_ID', 'Market install requires sourceId')
   }
 }
 
@@ -861,7 +1026,7 @@ function publicMarketSkill(record: PlainObject): PlainObject {
         publishedAt: text(item.publishedAt, 128),
       }))
       .filter(item => item.version !== undefined)
-    : []
+    : undefined
   const canDownload = canDownloadMarketSkill(record.type, record.permission)
   const permissionRole = plainObject(record.permission) ? text(record.permission.role, 64) : undefined
   const tags = (
@@ -887,15 +1052,14 @@ function publicMarketSkill(record: PlainObject): PlainObject {
     descriptionCn: text(record.descriptionCn),
     latestVersion: text(record.latestVersion, 128),
     version: text(record.version, 128),
-    versions,
+    ...(versions === undefined ? {} : { versions }),
     category: text(record.category, 256),
     secondCategory: text(record.secondCategory, 256),
     tags,
     ownerName: text(record.ownerName, 256),
-    downloadCount:
-      typeof record.downloadCount === 'number' && Number.isFinite(record.downloadCount) && record.downloadCount >= 0
-        ? record.downloadCount
-        : 0,
+    ...(typeof record.downloadCount === 'number' && Number.isFinite(record.downloadCount) && record.downloadCount >= 0
+      ? { downloadCount: record.downloadCount }
+      : {}),
     status: text(record.status, 64),
     type,
     permission: permissionRole === undefined ? undefined : { role: permissionRole },
@@ -962,15 +1126,19 @@ async function marketReplacementConflict(
   localName: string,
   remoteName: string,
   conflict: ConflictPolicy,
-  provider: string,
+  source: MarketSource,
 ): Promise<string | null> {
   if (conflict !== 'replace') return null
   const existing = (await enumerateRoot(root)).find(skill => skill.name === localName)
   if (existing === undefined) return null
   if (existing.kind !== 'directory') return 'The existing local Skill was not installed from Skill Hub and will not be replaced'
+  const provider = source.kind === 'htsc' ? MARKET_PROVIDER_RECORD.htsc : MARKET_PROVIDER_RECORD.external
   try {
     const value: unknown = JSON.parse(await readFile(join(existing.path, MARKET_SOURCE_RECORD_FILE), 'utf8'))
-    if (!plainObject(value) || value.provider !== provider || value.skillName !== remoteName) {
+    if (!plainObject(value)) return 'The existing local Skill has no valid Skill Hub source record and will not be replaced'
+    const legacyCompatible = value.sourceId === undefined && source.builtIn && source.id === 'skills-sh'
+    const sameSource = value.sourceId === source.id || legacyCompatible
+    if (value.provider !== provider || !sameSource || value.skillName !== remoteName) {
       return 'The existing local Skill belongs to a different source and will not be replaced'
     }
     return null
@@ -980,6 +1148,7 @@ async function marketReplacementConflict(
 }
 
 function publicMarketError(error: unknown): { status: number; code: string; message: string } {
+  if (error instanceof MarketSourceError) return { status: error.status, code: error.code, message: error.message }
   if (error instanceof ApiError) return { status: error.status, code: error.code, message: error.message }
   if (!(error instanceof SkillHubError)) {
     return { status: 500, code: 'INTERNAL_ERROR', message: 'Skill market request failed' }

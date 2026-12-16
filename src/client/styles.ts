@@ -3,9 +3,11 @@
  * shell's `--dsw-*` semantic tokens so the panel follows the active theme.
  */
 
+import { marketCss } from './market-styles.ts'
+
 const css = `
 .ss_overlay{position:fixed;inset:0;z-index:9990;background:var(--dsw-alias-bg-mask-2);display:flex;align-items:center;justify-content:center}
-.ss_panel{width:760px;max-width:92vw;height:min(780px,88vh);display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:14px;box-shadow:var(--dsw-elevation-prominent);overflow:hidden}
+.ss_panel{width:760px;max-width:92vw;height:auto;max-height:min(780px,88vh);min-height:0;display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:14px;box-shadow:var(--dsw-elevation-prominent);overflow:hidden}
 .ss_panelHead{display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--dsw-alias-border-l2)}
 .ss_title{font-weight:600;font-size:14px;color:var(--dsw-alias-label-primary);flex:1}
 .ss_version{font-size:11px;color:var(--dsw-alias-label-tertiary)}
@@ -14,9 +16,10 @@ const css = `
 .ss_tabs{display:flex;gap:2px;padding:8px 10px 0;border-bottom:1px solid var(--dsw-alias-border-l2)}
 .ss_tab{cursor:pointer;border:none;background:transparent;color:var(--dsw-alias-label-secondary);font-size:13px;padding:6px 10px;border-bottom:2px solid transparent}
 .ss_tab[data-on="true"]{color:var(--dsw-alias-state-business-primary);border-bottom-color:var(--dsw-alias-state-business-primary);font-weight:600}
+.ss_tab:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px;border-radius:4px}
 .ss_wsBar{display:flex;align-items:center;gap:8px;padding:8px 14px}
 .ss_select{flex:1;font-size:12px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-3);border:1px solid var(--dsw-alias-border-l2);border-radius:8px;padding:4px 8px}
-.ss_body{flex:1;overflow:auto;padding:10px 14px;display:flex;flex-direction:column;gap:10px}
+.ss_body{flex:1 1 auto;min-height:0;overflow:auto;padding:10px 14px;display:flex;flex-direction:column;gap:10px}
 .ss_footBtn{box-sizing:border-box;display:flex;align-items:center;gap:8px;width:calc(100% + 8px);height:34px;margin:4px -4px;padding:6px 2px 6px 10px;cursor:pointer;border:none;background:transparent;color:var(--dsw-alias-label-primary);border-radius:12px;font-family:inherit;font-size:14px;line-height:22px;overflow:hidden}
 .ss_footBtn:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .ss_footBtnRail{width:36px;height:36px;gap:0;justify-content:center;border-radius:50%;padding:0;margin:4px 0}
@@ -73,7 +76,7 @@ export function injectStyles(): () => void {
   const tag = document.createElement('style')
   tag.dataset.plugin = 'dsh-skill-station'
   tag.dataset.pluginCss = 'dsh-skill-station/main'
-  tag.textContent = css
+  tag.textContent = css + marketCss
   document.head.appendChild(tag)
   return () => { tag.remove() }
 }

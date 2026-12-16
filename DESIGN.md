@@ -2,7 +2,7 @@
 
 DSH Web GUI 的技能中枢：把「发现技能 → 导入技能 → 管理技能 → 安装技能」做成一个可视化闭环。侧边栏一键直达，统一管理全局与项目技能，可从其他 Agent 的技能库导入，也可从公开技能市场或部署方自带的企业 Skill Hub 安装。
 
-状态：v0.2.1 源码实现完成。构建、单元测试、bundle 形态校验、构建产物冒烟测试通过；Host API 在隔离 HOME 的真实网络端到端测试中 22/22 用例通过。npm 上已发布 0.1.0，0.2.1 待发布。
+状态：v0.4.0 源码实现完成（含 0.3.2 的技能市场 v2 与 DSH 0.3.0-rc.2 适配）。构建、单元测试（13 文件 / 121 个用例）、bundle 形态校验、构建产物冒烟测试通过；Host API 在隔离 HOME 的真实网络端到端测试中 22/22 用例通过；0.3.0-rc.2 隔离 profile 实测 bundle active、带 cookie 的 API 200、浏览器 console 0 error。npm 上已发布 0.2.1，0.4.0 待发布。
 
 ## 1. 定位与边界
 
@@ -35,7 +35,8 @@ Claude Code、Codex CLI、Cursor、Gemini CLI 与 DSH 都使用同一种 Agent S
 | License | MIT |
 | Node.js | `^22.19.0 || ^24.0.0` |
 | 宿主 peer | `@deepseek-ai/cordis ^4.0.5` |
-| 客户端 shell | `@deepseek-ai/dsh-client-* 0.2.1-rc.5` |
+| 客户端 shell | `@deepseek-ai/dsh-client-* 0.2.1-rc.5`（0.3.0-rc.2 兼容；同一批 slot / locale API） |
+| DSH 兼容范围 | `engines.dsh: >=0.2.1-rc.5 <0.4.0-0`（0.2.2-rc.5 与 0.3.0-rc.2 实测） |
 
 包同时以两种形态发布：npm tarball 与 GitHub 仓库源码。`package.json` 里 `dsh.bundle.patch` 指向 `cordis.patch.yml`，`dsh.client` 声明 web 平台与注入的客户端包，`exports` 暴露服务端入口、客户端 bundle 和 patch 文件。
 

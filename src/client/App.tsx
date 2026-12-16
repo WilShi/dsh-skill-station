@@ -121,9 +121,11 @@ export function StationApp(props: { embedded?: boolean } & PropsLocale<'skillSta
           <button
             key={id}
             className="ss_tab"
+            id={`ss-tab-${id}`}
             data-on={tab === id ? 'true' : undefined}
             role="tab"
             aria-selected={tab === id}
+            aria-controls="ss-tabpanel"
             onClick={() => {
               setTab(id)
             }}
@@ -132,7 +134,7 @@ export function StationApp(props: { embedded?: boolean } & PropsLocale<'skillSta
           </button>
         ))}
       </div>
-      {tab !== 'trash' ? (
+      {tab !== 'trash' && tab !== 'market' ? (
         <div className="ss_wsBar">
           <span className="ss_meta">{props.t('scope')}</span>
           <select
@@ -152,7 +154,12 @@ export function StationApp(props: { embedded?: boolean } & PropsLocale<'skillSta
           </select>
         </div>
       ) : null}
-      <div className="ss_body">
+      <div
+        className={`ss_body${tab === 'market' ? ' ss_bodyMarket' : ''}`}
+        id="ss-tabpanel"
+        role="tabpanel"
+        aria-labelledby={`ss-tab-${tab}`}
+      >
         {rootError !== '' ? <div className="ss_err">{rootError}</div> : null}
         {tab === 'library' ? <LibraryTab workspace={wsParam} t={props.t} /> : null}
         {tab === 'market' ? <MarketTab workspace={wsParam} t={props.t} /> : null}
@@ -634,7 +641,7 @@ function ImportTab(props: { workspace: string; t: Translate }): JSX.Element {
   return (
     <>
       <div className="ss_row" style={{ justifyContent: 'space-between' }}>
-        <span className="ss_meta">{props.t('importDescription')}</span>
+        <span className="ss_desc">{props.t('importDescription')}</span>
         <button
           className="ss_btn"
           onClick={() => {
@@ -661,7 +668,7 @@ function ImportTab(props: { workspace: string; t: Translate }): JSX.Element {
           </div>
           {outcomes.map(outcome => (
             <div className="ss_row" key={outcome.sourcePath}>
-              <span className={`ss_badge ${outcome.status === 'skipped' ? 'warn' : 'on'}`}>{outcome.status}</span>
+              <span className={`ss_badge ${outcome.status === 'skipped' ? 'warn' : 'on'}`}>{props.t(outcome.status === 'skipped' ? 'skipped' : 'imported')}</span>
               <span className="ss_meta">
                 {outcome.name !== '' ? outcome.name : outcome.sourcePath}
                 {outcome.error !== undefined ? ` — ${outcome.error}` : ''}
@@ -672,16 +679,16 @@ function ImportTab(props: { workspace: string; t: Translate }): JSX.Element {
       ) : null}
       {reports === null ? (
         <div className="ss_empty">{props.t(scanning ? 'scanning' : 'scanStart')}</div>
+      ) : reports.every(report => report.candidates.length === 0) ? (
+        <div className="ss_empty">{props.t('importNothingFound')}</div>
       ) : (
-        reports.map(report => (
-          <div key={report.source.id}>
-            <div className="ss_groupTitle">
-              {props.t('sourceSkillCount', { label: report.source.label, count: String(report.candidates.length) })}
-            </div>
-            {report.candidates.length === 0 ? (
-              <div className="ss_empty">{props.t(report.scannedDirs.length === 0 ? 'noSkillsMissing' : 'noSkillsEmpty')}</div>
-            ) : (
-              report.candidates.map(candidate => (
+        <>
+          {reports.filter(report => report.candidates.length > 0).map(report => (
+            <div key={report.source.id}>
+              <div className="ss_groupTitle">
+                {props.t('sourceSkillCount', { label: report.source.label, count: String(report.candidates.length) })}
+              </div>
+              {report.candidates.map(candidate => (
                 <div className="ss_card" key={candidate.path}>
                   <div className="ss_cardHead">
                     <input
@@ -699,10 +706,17 @@ function ImportTab(props: { workspace: string; t: Translate }): JSX.Element {
                   {candidate.description !== '' ? <div className="ss_desc">{candidate.description}</div> : null}
                   <div className="ss_meta">{candidate.path}</div>
                 </div>
-              ))
-            )}
-          </div>
-        ))
+              ))}
+            </div>
+          ))}
+          {reports.some(report => report.candidates.length === 0) ? (
+            <div className="ss_meta">
+              {props.t('importEmptySources', {
+                sources: reports.filter(report => report.candidates.length === 0).map(report => report.source.label).join(' · '),
+              })}
+            </div>
+          ) : null}
+        </>
       )}
       {reports !== null && reports.some(report => report.candidates.length > 0) ? (
         <button className="ss_btn primary" onClick={doImport} disabled={importing || selected.size === 0}>
@@ -876,6 +890,14 @@ function InstallTab(props: { workspace: string; t: Translate }): JSX.Element {
 
   return (
     <>
+      <TargetSelector
+        t={props.t}
+        workspace={props.workspace}
+        targetRoot={targetRoot}
+        conflict={conflict}
+        onTarget={setTargetRoot}
+        onConflict={setConflict}
+      />
       <div
         className="ss_drop"
         data-over={over ? 'true' : undefined}
@@ -929,14 +951,6 @@ function InstallTab(props: { workspace: string; t: Translate }): JSX.Element {
           {props.t('pathInstall')}
         </button>
       </div>
-      <TargetSelector
-        t={props.t}
-        workspace={props.workspace}
-        targetRoot={targetRoot}
-        conflict={conflict}
-        onTarget={setTargetRoot}
-        onConflict={setConflict}
-      />
       {error !== '' ? <div className="ss_err">{error}</div> : null}
       {outcome !== null ? (
         <div className={`ss_${outcome.status === 'skipped' ? 'err' : 'ok'}`}>
@@ -1075,7 +1089,7 @@ function TrashTab(props: { t: Translate }): JSX.Element {
   return (
     <>
       <div className="ss_row" style={{ justifyContent: 'space-between' }}>
-        <span className="ss_meta">{props.t('trashHelp')}</span>
+        <span className="ss_desc">{props.t('trashHelp')}</span>
         <div className="ss_actions">
           <button className="ss_btn" onClick={load}>
             {props.t('refresh')}

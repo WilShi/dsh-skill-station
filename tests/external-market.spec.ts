@@ -569,3 +569,83 @@ describe('ExternalMarketClient (skills.sh mode)', () => {
     await expect(market.downloadSkill('anthropics--skills--pdf', 'latest')).resolves.toBeInstanceOf(Uint8Array)
   })
 })
+
+describe('custom source transport protections', () => {
+  function custom(fetchImpl: (input: string | URL | Request, init?: RequestInit) => Promise<Response>, lookup?: (hostname: string) => Promise<Array<{ address: string }>>) {
+    return createExternalMarketClient({
+      config: { mode: 'catalog', catalogUrl: 'https://catalog.test/skills.json', publicOnly: true, maxAttempts: 1 },
+      fetchImpl,
+      ...(lookup === undefined ? {} : { lookup }),
+    })
+  }
+
+  it('rejects plain HTTP and private entry URLs before fetching', () => {
+    const fetchImpl = vi.fn(async () => new Response('{}'))
+    expect(() => createExternalMarketClient({ config: { catalogUrl: 'http://catalog.test/skills.json', publicOnly: true }, fetchImpl })).toThrow(/HTTPS/iu)
+    expect(() => createExternalMarketClient({ config: { catalogUrl: 'https://127.0.0.1/skills.json', publicOnly: true }, fetchImpl })).toThrow(/private|local/iu)
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('rejects a redirect to a private target without leaking its response body', async () => {
+    const fetchImpl = vi.fn(async () => new Response('redirect-secret-token', {
+      status: 302,
+      headers: { location: 'https://127.0.0.1/private' },
+    }))
+    const market = custom(fetchImpl)
+    let error: unknown
+    try {
+      await market.searchSkills()
+    } catch (caught) {
+      error = caught
+    }
+    expect(error).toMatchObject({ code: 'INVALID_CONFIG' })
+    expect(String(error)).not.toContain('redirect-secret-token')
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(fetchImpl.mock.calls[0]?.[1]?.redirect).toBe('manual')
+  })
+
+  it('rejects hostnames whose DNS preflight resolves privately', async () => {
+    const fetchImpl = vi.fn(async () => new Response('{}'))
+    const market = custom(fetchImpl, async () => [{ address: '10.0.0.8' }])
+    await expect(market.searchSkills()).rejects.toMatchObject({ code: 'INVALID_CONFIG' })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('follows a bounded safe HTTPS redirect', async () => {
+    const seen: string[] = []
+    const market = custom(async input => {
+      const url = String(input)
+      seen.push(url)
+      if (url === 'https://catalog.test/skills.json') {
+        return new Response(null, { status: 302, headers: { location: 'https://cdn.test/skills.json' } })
+      }
+      return new Response(JSON.stringify({ plugins: [] }), { status: 200 })
+    })
+    await expect(market.searchSkills()).resolves.toEqual([])
+    expect(seen).toEqual(['https://catalog.test/skills.json', 'https://cdn.test/skills.json'])
+  })
+
+  it('invalidates only the selected client catalog cache', async () => {
+    const oneFetch = vi.fn(async () => new Response(JSON.stringify({ plugins: [] })))
+    const twoFetch = vi.fn(async () => new Response(JSON.stringify({ plugins: [] })))
+    const one = custom(oneFetch)
+    const two = custom(twoFetch)
+    await one.searchSkills()
+    await two.searchSkills()
+    one.clearCatalogCache()
+    await one.searchSkills()
+    await two.searchSkills()
+    expect(oneFetch).toHaveBeenCalledTimes(2)
+    expect(twoFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not fabricate a zero download count', () => {
+    const entry: ExternalSkillEntry = {
+      id: 'no-count',
+      version: 'latest',
+      tags: [],
+      source: { kind: 'archive', url: 'https://example.test/no-count.zip' },
+    }
+    expect('downloadCount' in toMarketRecord(entry)).toBe(false)
+  })
+})

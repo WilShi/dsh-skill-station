@@ -11,8 +11,14 @@ English | [中文](README.zh.md)
 
 Skill Station gives DeepSeek Harness one place to manage the skills an agent can use. It lists every skill under the DSH home, the shared agents directory, and each workspace; it imports skills that already exist in Claude Code, Codex CLI, Cursor, and Gemini CLI libraries; and it installs new skills from dropped folders, ZIP archives, local paths, or a public Agent Skills market. The market needs no account or token, and it lives in the browser UI; the Host keeps every credential, network call, and filesystem write.
 
+## What's new in 0.4.0
+
+- **DSH 0.3.0-rc.2 support** (0.2.2-rc.5 is still compatible): the package now declares `engines.dsh: ">=0.2.1-rc.5 <0.4.0-0"`, so both runtimes accept it without an exemption. Verified on an isolated 0.3.0-rc.2 web profile: the Host row is active, `/skill-station/api/skills` returns 200 with the session cookie (401 without), and the drawer and Settings section render with zero console errors.
+- **Skill market v2** (from the 0.3.2 work tree): multiple named sources with add, test, activate and delete; per-source search, cache and refresh; canonical archive detail with the real `SKILL.md`, rendered Markdown, frontmatter, files and license; `sourceId`/`sourceKind` source records; and a compact two-column market layout.
+
 ## Contents
 
+- [What's new in 0.4.0](#whats-new-in-040)
 - [Screenshots](#screenshots)
 - [Features](#features)
 - [Requirements](#requirements)
@@ -98,8 +104,8 @@ The screenshots come from a local harness that drives the real Host API; the mar
 
 ## Requirements
 
-- A DSH Web profile with plugin support (the 0.2.x line). The package peers on `@deepseek-ai/cordis ^4.0.5` and the 0.2.1 client shell packages.
-- Node.js 22.19 or newer on the 22.x line, or Node.js 24.
+- DSH 0.3.0-rc.2 or 0.2.2-rc.5 (web / desktop profiles). The bundle declares `engines.dsh: ">=0.2.1-rc.5 <0.4.0-0"` and peers on `@deepseek-ai/cordis ^4.0.5` and the 0.2.1 client shell packages (0.3.0 keeps the same slot and locale APIs).
+- Node.js 22.19 or newer on the 22.x line, or Node.js 24 (follow the Node requirement of the DSH runtime you run).
 - Any operating system DSH already supports. Paths follow DSH conventions and honor `$DSH_HOME`.
 
 ## Install
@@ -169,7 +175,14 @@ A skill id is only unique inside one repository, so skills.sh identities keep al
 | `market.mode: catalog` | Static JSON document | One catalog document | GitHub, npm, or direct archive URL | Entry id |
 | `market.provider: htsc` | Deployment-provided Skill Hub | Deployment API | Immutable version ZIP | Deployment skill name |
 
-The static catalog defaults to `https://awesome-dsh-plugin.com/plugins.json`. Switching backends is a configuration change; the panel, install pipeline, and security checks are shared.
+The static catalog defaults to `https://awesome-dsh-plugin.com/plugins.json`. The panel, install pipeline, and security checks are shared.
+
+### Multiple sources and full details
+
+- `skills.sh` is the built-in fallback. Users can add, test, switch, and remove sources in the market UI. The browsing preference and user sources persist in `~/.dsh/skill-station/market-sources.json` with mode `0600`. Removing a source never uninstalls skills; removing the active source falls back to `skills.sh`.
+- Existing single `market` / `skillHub` configuration is normalized as the built-in source. User-added external sources require public HTTPS. Enterprise credentials stay in Host-owned files and are never returned to the renderer.
+- The home page uses compact two-column cards. Selecting one inspects the same canonical archive used by installation and renders its real `SKILL.md`, frontmatter, files, license, and tool requirements. `latest` is shown as the current published release, never `vlatest`.
+- Each source has an isolated client and catalog cache. Refresh invalidates only the current source; detail and install share a bounded LRU/TTL archive cache.
 
 ### Enterprise Skill Hub
 
@@ -179,7 +192,7 @@ A deployment that runs its own Skill Hub can serve an organization-scoped catalo
 
 - Skip leaves an existing skill untouched; replace moves it to the trash and installs the new archive.
 - Rename is not available for downloads (`409`): a market archive defines its own identity and a renamed copy would no longer match the source.
-- Each install writes `.dsh-skillhub.json` next to the skill: schema version, provider, market identity, version, archive SHA-256, and installation timestamp. Replacing a downloaded skill requires a matching source record; a local skill or one from another provider is never overwritten.
+- Each install writes `.dsh-skillhub.json` next to the skill: schema version, provider, `sourceId`, `sourceKind`, market identity, version, archive SHA-256, and timestamp. Replacement requires `provider + sourceId + skillName`; a local skill or one from another source is never overwritten. Legacy records without `sourceId` use a conservative built-in-source compatibility rule.
 
 ## Configuration
 
@@ -266,8 +279,14 @@ All routes live under `/skill-station/api` and answer JSON. Mutating requests mu
 | GET | `/diagnose` | Skills the Host loader would ignore, with reasons |
 | GET | `/scenes` | Scene tag assignments |
 | GET | `/trash` | Current trash entries |
-| GET | `/market/status` | Market provider and configuration state |
-| GET | `/market/skills` | Market catalog or keyword search |
+| GET | `/market/status` | Configuration state for the active or selected source |
+| GET | `/market/sources` | Saved sources and active browsing preference |
+| GET | `/market/skills` | Catalog or keyword search for one source |
+| GET | `/market/detail` | Canonical archive documentation, frontmatter, and files |
+| POST | `/market/sources` | Add a user market source |
+| POST | `/market/sources/activate` | Persist the active browsing source |
+| POST | `/market/sources/test` | Test a saved or draft source with a real request |
+| POST | `/market/sources/delete` | Remove a user source but keep installed skills |
 | POST | `/scan` | Scan external agent libraries |
 | POST | `/import` | Import selected external skills |
 | POST | `/upload` | Install a dropped or picked file set |
@@ -309,7 +328,8 @@ Market backends return different shapes: GitHub repository archives, registry ZI
 - **Containment.** Every write target is normalized and checked to stay inside its resolved root. Upload paths reject absolute paths, `..`, backslashes, control bytes, and Windows device names; file views and saves are confined to the skill directory.
 - **No symlink following.** Directory copies, exports, and archive decoding skip or reject symbolic links, and a skill root must be a real directory.
 - **Bounded work.** The default request body cap is 64 MiB. Browser ZIP uploads decompress under 10,000 entries and 256 MiB total; installed files are capped at 64 MiB each and 256 MiB total. Market archives are stricter: 5,000 entries, 32 MiB per file, 64 MiB total. A file view is truncated at 512 KiB and an in-place edit is capped at 2 MiB.
-- **Token containment.** The Skill Hub token is read from Host configuration or environment and is never serialized into the client bundle or a renderer response. Market errors are mapped to stable, redacted codes.
+- **Token containment.** Deployment tokens are read from Host configuration or environment; user-added credentials are stored only in Host-owned mode-`0600` files. Neither is serialized into the client bundle or a renderer response. Market errors are mapped to stable, redacted codes.
+- **Custom-source network boundary.** User-added external sources require public HTTPS and reject private, loopback, and link-local targets plus unbounded redirects. Public clients perform a DNS private-address preflight, but DNS and the connection are not pinned, leaving a rebinding TOCTOU limitation. User HTSC sources reject literal private hosts and redirects but do not perform a DNS preflight. Legacy managed configuration retains its existing HTTP/intranet compatibility.
 - **Identity checks.** A market archive must actually publish the requested skill identity; the installed source record is also checked on replacement so a different provider cannot overwrite an existing skill.
 - **Honest trust boundary.** Public markets are open to anyone, and moderation upstream is automated only. The recorded SHA-256 is a local integrity check of the rebuilt archive, not a signature and not a trust decision. Review third-party skill instructions before enabling them. DSH skills are executable instructions and assets.
 
@@ -329,6 +349,20 @@ The 0.2.1 Host API was exercised against a real HTTP server and the real network
 | Isolation | the real `~/.dsh` tree was byte-identical before and after the run |
 
 The test harness rebuilt the Host API from source, drove it through real `node:http` requests, and verified the installed files against a separately downloaded upstream archive. Network timings vary by machine and route; the counts and digests above are from that run.
+
+### DSH 0.3.0-rc.2 check
+
+The 0.4.0 build was also loaded by DSH 0.3.0-rc.2 in an isolated `DSH_HOME` (cloned profile `desktop030`, source repository symlinked into `node_modules`, port 63435):
+
+| Check | Result |
+| --- | --- |
+| `pluginManager/listPlugins` | `include:dsh-skill-station` → `enabled:true`, `fiberPhase:"active"` |
+| Compatibility gate | accepted through `engines.dsh`; `listVersionExemptions` = `{}` (no exemption) |
+| Host API | `GET /skill-station/api/skills` → 200 with the login cookie; 401 without a cookie (0.3 default auth) |
+| Browser UI | sidebar “技能站” opens the drawer; all five tabs render; the Settings section mounts; 0 console errors and 0 page errors |
+| Build gates | `npm run typecheck`, `npm test` (13 files / 121 tests), `npm run build`, `npm run smoke` pass |
+
+The same bundle keeps the 0.2.2-rc.5-compatible API surface: it adds no 0.3-only call and leaves the new 0.3 WebRoute `auth` field unset, relying on the 0.3 default cookie auth and the unchanged 0.2 route signature.
 
 ## Repository layout
 

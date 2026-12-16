@@ -11,8 +11,14 @@
 
 技能站把 Agent 能用的技能收进一个页面：列出 DSH 家目录、共享 agents 目录和每个工作区下的全部技能；从 Claude Code、Codex CLI、Cursor、Gemini CLI 的现有技能库一键导入；也可以通过拖拽文件夹、ZIP、本地路径或公开 Agent Skills 市场安装新技能。公开市场不需要账号或令牌，入口在浏览器界面里，而凭据、网络请求和文件写入始终留在 Host 侧。
 
+## 0.4.0 新增
+
+- **支持 DSH 0.3.0-rc.2**（同时保持 0.2.2-rc.5 兼容）：新增 `engines.dsh: ">=0.2.1-rc.5 <0.4.0-0"`，两个版本都无需豁免即可通过兼容门禁。在隔离的 0.3.0-rc.2 web profile 实测：Host 行 active；带登录 cookie 的 `/skill-station/api/skills` 返回 200（无 cookie 401）；侧边栏抽屉与设置页正常渲染，console 无错误。
+- **技能市场 v2**（来自 0.3.2 工作副本）：多个具名市场源，可添加、测试、切换、删除；按源搜索、缓存与刷新；规范化归档详情展示真实 `SKILL.md`、Markdown 渲染、frontmatter、文件清单与许可；`sourceId`/`sourceKind` 来源记录；紧凑的两列市场卡片布局。
+
 ## 目录
 
+- [0.4.0 新增](#040-新增)
 - [截图](#截图)
 - [功能](#功能)
 - [环境要求](#环境要求)
@@ -98,8 +104,8 @@
 
 ## 环境要求
 
-- 支持插件机制的 DSH Web profile（0.2.x 系列）。本包 peer 依赖 `@deepseek-ai/cordis ^4.0.5` 与 0.2.1 的客户端 shell 包。
-- Node.js 22.19 以上（22.x 系列），或 Node.js 24。
+- DSH 0.3.0-rc.2 或 0.2.2-rc.5（web / desktop profile）。本包声明 `engines.dsh: ">=0.2.1-rc.5 <0.4.0-0"`，并 peer 依赖 `@deepseek-ai/cordis ^4.0.5` 与 0.2.1 的客户端 shell 包（0.3.0 仍提供相同的 slot / locale API）。
+- Node.js 22.19 以上（22.x 系列），或 Node.js 24（以所用 DSH runtime 的 Node 要求为准）。
 - DSH 支持的操作系统均可。路径遵循 DSH 约定，并识别 `$DSH_HOME`。
 
 ## 安装
@@ -169,7 +175,14 @@ DSH Desktop 同样按 profile 管理插件。如果你启动的 profile 里还�
 | `market.mode: catalog` | 静态 JSON 文档 | 单个目录文档 | GitHub、npm 或直链归档 | 条目 id |
 | `market.provider: htsc` | 部署方提供的企业 Skill Hub | 部署方 API | 不可变版本 ZIP | 部署方技能名 |
 
-静态目录默认读取 `https://awesome-dsh-plugin.com/plugins.json`。切换后端只是配置变化；面板、安装管线和安全检查共用同一套实现。
+静态目录默认读取 `https://awesome-dsh-plugin.com/plugins.json`。面板、安装管线和安全检查共用同一套实现。
+
+### 多市场源与完整详情
+
+- 内置 `skills.sh` 作为默认回退源。用户可以在市场页添加、测试、切换和删除其他源；当前浏览源持久化在 `~/.dsh/skill-station/market-sources.json`（文件权限 `0600`）。删除源不会卸载已经安装的 Skill，删除当前源会回退到 `skills.sh`。
+- 旧的单一 `market` / `skillHub` 配置会规范化成内置源，无需手工迁移。自定义外部源要求公网 HTTPS；企业凭据只写入 Host 侧文件，从不下发到 renderer。
+- 首页使用两列紧凑卡片。点击卡片会读取与安装相同的规范化归档，展示真实 `SKILL.md`、渲染后的 Markdown、frontmatter、文件清单、许可和工具要求；`latest` 只显示为「当前发布版本」，不再显示 `vlatest`。
+- 每个源拥有独立客户端和目录缓存。「刷新」只失效当前源；详情与安装共享有界 LRU/TTL 归档缓存，避免重复下载。
 
 ### 企业 Skill Hub
 
@@ -179,7 +192,7 @@ DSH Desktop 同样按 profile 管理插件。如果你启动的 profile 里还�
 
 - 跳过：保留已存在的技能不动；替换：把旧技能移入回收站后安装新归档。
 - 下载类安装不支持改名（`409`）：市场归档自带身份，改名后的副本将不再对应来源。
-- 每次安装都会在技能旁写入 `.dsh-skillhub.json`：schema 版本、provider、市场身份、版本、归档 SHA-256 和安装时间。替换已安装的市场技能需要匹配的来源记录；本地技能或其他来源的技能不会被覆盖。
+- 每次安装都会在技能旁写入 `.dsh-skillhub.json`：schema 版本、provider、`sourceId`、`sourceKind`、市场身份、版本、归档 SHA-256 和安装时间。替换已安装的市场技能需要匹配 `provider + sourceId + skillName`；本地技能或其他来源的技能不会被覆盖。没有 `sourceId` 的旧记录只走保守的内置源兼容规则。
 
 ## 配置
 
@@ -266,8 +279,14 @@ Hub 部署也可以通过环境变量 `SKILLHUB_BASE_URL`、`SKILLHUB_API_TOKEN`
 | GET | `/diagnose` | 会被宿主加载器忽略的技能及原因 |
 | GET | `/scenes` | 场景标签归属 |
 | GET | `/trash` | 当前回收站条目 |
-| GET | `/market/status` | 市场 provider 与配置状态 |
-| GET | `/market/skills` | 市场目录或关键词搜索 |
+| GET | `/market/status` | 当前或指定 sourceId 的配置状态 |
+| GET | `/market/sources` | 已保存市场源与当前浏览源 |
+| GET | `/market/skills` | 指定市场源的目录或关键词搜索 |
+| GET | `/market/detail` | 指定技能的规范化归档说明、frontmatter 与文件清单 |
+| POST | `/market/sources` | 添加用户市场源 |
+| POST | `/market/sources/activate` | 切换并持久化当前浏览源 |
+| POST | `/market/sources/test` | 对已保存或待添加的源执行真实连接测试 |
+| POST | `/market/sources/delete` | 删除用户源但保留已安装技能 |
 | POST | `/scan` | 扫描外部 Agent 技能库 |
 | POST | `/import` | 导入选中的外部技能 |
 | POST | `/upload` | 安装拖入或选择的文件集 |
@@ -309,7 +328,8 @@ Hub 部署也可以通过环境变量 `SKILLHUB_BASE_URL`、`SKILLHUB_API_TOKEN`
 - **路径包含。** 每个写入目标都会规范化并检查是否落在对应根目录内。上传路径拒绝绝对路径、`..`、反斜杠、控制字符和 Windows 设备名；文件查看与保存被限制在技能目录内。
 - **不跟随 symlink。** 目录复制、导出和归档解码会跳过或拒绝符号链接，技能根目录本身必须是真实目录。
 - **有界的工作量。** 默认请求体上限 64 MiB。浏览器 ZIP 解压上限为 10,000 个条目、总计 256 MiB；安装文件单文件上限 64 MiB、总计 256 MiB。市场归档更严格：5,000 个条目、单文件 32 MiB、总计 64 MiB。文件查看在 512 KiB 处截断，就地编辑上限 2 MiB。
-- **令牌隔离。** Skill Hub 令牌只从 Host 配置或环境读取，永远不会被序列化进客户端 bundle 或渲染进程响应；市场错误会映射成稳定、脱敏的错误码。
+- **令牌隔离。** Skill Hub 令牌只从 Host 配置或环境读取，用户添加的凭据只写入权限为 `0600` 的 Host 文件，永远不会被序列化进客户端 bundle 或渲染进程响应；市场错误会映射成稳定、脱敏的错误码。
+- **自定义源网络边界。** 用户添加的外部市场要求公网 HTTPS，并限制私网、loopback、link-local 与有界重定向。公网 external 源在真实请求前做 DNS 私网预检，但 DNS 与连接未固定，仍有 rebinding TOCTOU；自定义 HTSC 拒绝字面私网/loopback 且不重定向，未做 DNS 预检。旧的内置托管配置保留原有 HTTP/内网兼容性。
 - **身份校验。** 市场归档必须确实发布了请求的技能身份；安装来源记录也会在替换时校验，避免不同 provider 互相覆盖。
 - **诚实的信任边界。** 公开市场对所有人开放，上游只有自动审核。记录的 SHA-256 只是对重建归档的本地完整性校验，不是签名，也不是信任判断。启用前请审阅第三方技能说明。DSH 技能本身就是可执行的指令和资源。
 
@@ -329,6 +349,20 @@ Hub 部署也可以通过环境变量 `SKILLHUB_BASE_URL`、`SKILLHUB_API_TOKEN`
 | 隔离性 | 真实 `~/.dsh` 在运行前后逐字节一致 |
 
 测试 harness 从源码重新构建 Host API，用真实 `node:http` 请求驱动，并对照单独下载的上游归档核对落盘内容。网络耗时因机器和线路而异；上面的计数和摘要来自该次运行。
+
+### DSH 0.3.0-rc.2 实测
+
+0.4.0 构建还在隔离的 DSH 0.3.0-rc.2 `DSH_HOME`（克隆的 `desktop030` profile，把源码仓库 symlink 进 `node_modules`，端口 63435）里加载过：
+
+| 检查项 | 结果 |
+| --- | --- |
+| `pluginManager/listPlugins` | `include:dsh-skill-station` → `enabled:true`、`fiberPhase:"active"` |
+| 兼容门禁 | 靠 `engines.dsh` 过闸；`listVersionExemptions` = `{}`（未用豁免） |
+| Host API | 带登录 cookie 的 `GET /skill-station/api/skills` → 200；无 cookie → 401（0.3 默认鉴权） |
+| 浏览器 UI | 侧边栏「技能站」可打开抽屉，5 个 tab 均可渲染，设置页 section 可挂载；console error 0、page error 0 |
+| 构建门 | `npm run typecheck`、`npm test`（13 文件 / 121 测试）、`npm run build`、`npm run smoke` 全过 |
+
+同一份 bundle 没有使用 0.3 独有 API：WebRoute 的 0.3 新增字段未设置（沿用 0.3 默认 cookie 鉴权与 0.2 相同的 route 签名），因此仍可在 0.2.2-rc.5 上运行。
 
 ## 目录结构
 

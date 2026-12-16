@@ -12,6 +12,24 @@ them; only the Host-side client that answers "list / detail / download" changes.
 | Static catalog | `mode: catalog` | none | one JSON document | GitHub / npm / archive URL |
 | Employee Skill Hub | `provider: htsc` | bearer token + identity | deployment APIs | immutable version ZIP |
 
+## Saved sources and archive inspection
+
+The UI persists multiple sources and an active browsing preference in
+`~/.dsh/skill-station/market-sources.json` (mode `0600`). Legacy single-market
+configuration is normalized as the built-in `skills-sh` fallback. Adding or
+removing a source does not change installed skills or their update provenance.
+Every search, detail, refresh and install carries a stable `sourceId`; clients
+and caches are isolated by that id.
+
+Opening a card downloads the same canonical archive used by installation and
+returns bounded, sanitized `SKILL.md`, frontmatter and file metadata. Detail and
+install share a small LRU/TTL cache. Install records use schema 2 with
+`provider + sourceId + sourceKind + skillName`, and replacement requires the
+same source identity rather than merely the same provider.
+
+See `MARKET_API_CONTRACT.md` for the renderer/Host contract and `e2e/` for the
+real renderer + real Host deterministic integration harness.
+
 ## skills.sh (default, `mode: skills-sh`)
 
 [skills.sh](https://skills.sh) is the public Agent Skills directory. It exposes
@@ -102,5 +120,11 @@ receives the sanitized records the local API already produced for Skill Hub.
   responses are cached for ten minutes and no page HTML is crawled.
 - Market requests are same-origin only; `/market/*` rejects cross-origin calls
   and the install path re-validates every file it writes.
-- A source record is written on install and checked on replace, so a skill from
-  one provider is never silently overwritten by another.
+- A source record with a stable source id is written on install and checked on
+  replace, so a skill from one source is never silently overwritten by another.
+- User-added external sources require public HTTPS and reject private, loopback
+  and link-local targets plus unbounded redirects. Public clients perform a DNS
+  private-address preflight, but DNS and the connection are not pinned, leaving
+  a rebinding TOCTOU limitation. User HTSC sources reject literal private hosts
+  and redirects but do not perform a DNS preflight. Legacy managed configuration
+  retains its existing HTTP/intranet compatibility.

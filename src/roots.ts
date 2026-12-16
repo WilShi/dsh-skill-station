@@ -56,6 +56,17 @@ export function expandHome(dir: string): string {
 }
 
 /**
+ * Render a path relative to the user's home directory for display only.
+ * @param path - absolute path to shorten.
+ * @returns the path with the home prefix replaced by `~`.
+ */
+function displayPath(path: string): string {
+  const home = homedir()
+  if (path === home) return '~'
+  return path.startsWith(`${home}${sep}`) ? `~${path.slice(home.length)}` : path
+}
+
+/**
  * Build the writable root set: two global roots plus, for each workspace, its
  * two project roots. Missing directories are fine — writes create them.
  * @param workspaces - workspace directories whose project roots are managed.
@@ -64,14 +75,14 @@ export function expandHome(dir: string): string {
 export function writableRoots(workspaces: readonly string[]): SkillRoot[] {
   const home = dshHome()
   const roots: SkillRoot[] = [
-    { id: 'user-dsh', label: `全局 · ${join(home, 'skills')}`, path: join(home, 'skills'), writable: true },
-    { id: 'user-agents', label: `共享 · ${join(homedir(), '.agents', 'skills')}`, path: join(homedir(), '.agents', 'skills'), writable: true },
+    { id: 'user-dsh', label: `全局 · ${displayPath(join(home, 'skills'))}`, path: join(home, 'skills'), writable: true },
+    { id: 'user-agents', label: `共享 · ${displayPath(join(homedir(), '.agents', 'skills'))}`, path: join(homedir(), '.agents', 'skills'), writable: true },
   ]
   for (const ws of workspaces) {
     const wsResolved = resolve(ws)
     roots.push(
-      { id: `project-dsh:${wsResolved}`, label: `项目 · ${join(wsResolved, '.dsh', 'skills')}`, path: join(wsResolved, '.dsh', 'skills'), writable: true, workspace: wsResolved },
-      { id: `project-agents:${wsResolved}`, label: `项目 · ${join(wsResolved, '.agents', 'skills')}`, path: join(wsResolved, '.agents', 'skills'), writable: true, workspace: wsResolved },
+      { id: `project-dsh:${wsResolved}`, label: `项目 · ${displayPath(join(wsResolved, '.dsh', 'skills'))}`, path: join(wsResolved, '.dsh', 'skills'), writable: true, workspace: wsResolved },
+      { id: `project-agents:${wsResolved}`, label: `项目 · ${displayPath(join(wsResolved, '.agents', 'skills'))}`, path: join(wsResolved, '.agents', 'skills'), writable: true, workspace: wsResolved },
     )
   }
   return roots

@@ -102,6 +102,49 @@ export interface MarketVersion {
 }
 
 /** Sanitized market record safe for the renderer. */
+export type MarketSourceKind = 'skills-sh' | 'registry' | 'catalog' | 'htsc'
+
+/** One sanitized, browsable market source. */
+export interface MarketSourceSummary {
+  id: string
+  label: string
+  kind: MarketSourceKind
+  location: string
+  configured: boolean
+  builtIn: boolean
+  managed: boolean
+  status: 'configured' | 'ready' | 'error'
+  statusDetail?: string
+  testMode?: boolean
+}
+
+export interface MarketSourcesResponse {
+  items: MarketSourceSummary[]
+  activeSourceId: string
+}
+
+export interface MarketSourceDraft {
+  label: string
+  kind: MarketSourceKind
+  location: string
+  apiToken?: string
+}
+
+export interface MarketInspection {
+  markdown: string
+  body: string
+  frontmatter: Record<string, unknown>
+  files: { path: string; sizeBytes: number }[]
+  license?: string
+  allowedTools?: string[]
+  repoUrl?: string
+}
+
+export interface MarketSkillDetail {
+  skill: MarketSkill
+  inspection: MarketInspection | null
+}
+
 export interface MarketSkill {
   skillName?: string
   skillNameCn?: string
@@ -215,7 +258,27 @@ export const restoreTrash = (id: string): Promise<{ ok: boolean; status: number;
  * Read non-secret Skill Hub availability.
  * @returns renderer-safe status.
  */
-export const fetchMarketStatus = (): Promise<{ ok: boolean; status: number; body: MarketStatus }> => call('/market/status')
+export const fetchMarketStatus = (sourceId?: string): Promise<{ ok: boolean; status: number; body: MarketStatus }> =>
+  call(`/market/status${sourceId === undefined ? '' : `?sourceId=${encodeURIComponent(sourceId)}`}`)
+
+/** List saved sources and the Host-persisted active source. */
+export const fetchMarketSources = (): Promise<{ ok: boolean; status: number; body: MarketSourcesResponse }> => call('/market/sources')
+
+/** Add one Host-persisted market source. */
+export const addMarketSource = (body: MarketSourceDraft): Promise<{ ok: boolean; status: number; body: { source?: MarketSourceSummary; code?: string; error?: string } }> =>
+  call('/market/sources', { method: 'POST', body })
+
+/** Persist the current browsing source. */
+export const activateMarketSource = (sourceId: string): Promise<{ ok: boolean; status: number; body: { activeSourceId?: string; code?: string; error?: string } }> =>
+  call('/market/sources/activate', { method: 'POST', body: { sourceId } })
+
+/** Test a saved source or an unsaved draft with a real bounded Host request. */
+export const testMarketSource = (body: { sourceId?: string; source?: MarketSourceDraft }): Promise<{ ok: boolean; status: number; body: { ok?: boolean; checkedAt?: string; capabilities?: string[]; code?: string; error?: string } }> =>
+  call('/market/sources/test', { method: 'POST', body })
+
+/** Remove one user-owned source without uninstalling its skills. */
+export const deleteMarketSource = (sourceId: string): Promise<{ ok: boolean; status: number; body: MarketSourcesResponse & { code?: string; error?: string } }> =>
+  call('/market/sources/delete', { method: 'POST', body: { sourceId } })
 
 /**
  * Search one Skill Hub catalog page.
@@ -223,19 +286,33 @@ export const fetchMarketStatus = (): Promise<{ ok: boolean; status: number; body
  * @returns sanitized market entries and continuation state.
  */
 export const fetchMarketSkills = (params: {
+  sourceId: string
   keyword: string
   page: number
   pageSize: number
+  forceRefresh?: boolean
 }): Promise<{
   ok: boolean
   status: number
   body: { items?: MarketSkill[]; page?: number; pageSize?: number; hasMore?: boolean; code?: string; error?: string }
 }> => {
   const query = new URLSearchParams()
+  query.set('sourceId', params.sourceId)
+  if (params.forceRefresh === true) query.set('forceRefresh', '1')
   if (params.keyword !== '') query.set('keyword', params.keyword)
   query.set('page', String(params.page))
   query.set('pageSize', String(params.pageSize))
   return call(`/market/skills?${query.toString()}`)
+}
+
+/** Load real SKILL.md, frontmatter and files from the canonical installation archive. */
+export const fetchMarketDetail = (params: { sourceId: string; skillName: string; version: string }): Promise<{
+  ok: boolean
+  status: number
+  body: MarketSkillDetail & { code?: string; error?: string }
+}> => {
+  const query = new URLSearchParams({ sourceId: params.sourceId, skillName: params.skillName, version: params.version })
+  return call(`/market/detail?${query.toString()}`)
 }
 
 /**
@@ -244,6 +321,7 @@ export const fetchMarketSkills = (params: {
  * @returns installation outcome and integrity digest.
  */
 export const installMarketSkill = (body: {
+  sourceId: string
   skillName: string
   version: string
   targetRoot: string

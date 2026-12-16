@@ -1,70 +1,53 @@
-/** Skill Hub catalog search, pagination, version selection, and installation. */
-
+/** Two-column skill market with source management, archive details and installation. */
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import { useCallback, useEffect, useRef, useState, type JSX } from 'react'
+import React, { useCallback, useEffect, useRef, useState, type JSX } from 'react'
 import {
+  activateMarketSource,
   fetchMarketSkills,
-  fetchMarketStatus,
-  installMarketSkill,
+  fetchMarketSources,
+  fetchMarketDetail,
+  type MarketInspection,
   type MarketSkill,
+  type MarketSourceSummary,
+  type MarketSourcesResponse,
 } from './api.ts'
+import { MarketDetail } from './MarketDetail.tsx'
+import { MarketIcon } from './MarketIcon.tsx'
+import { MarketInstallDialog } from './MarketInstallDialog.tsx'
+import { AddMarketSourceDialog, ManageMarketSourcesDialog, MarketSourcePicker } from './MarketSources.tsx'
+import type { MarketTranslate } from './market-types.ts'
+import {
+  appendMarketSkills,
+  marketDescription,
+  marketDisplayName,
+  marketKey,
+  marketSkillName,
+  marketVersions,
+  safeMarketError,
+} from './market-utils.ts'
 
 const MARKET_PAGE_SIZE = 12
+const FALLBACK_SOURCE: MarketSourceSummary = {
+  id: 'skills-sh', label: 'skills.sh', kind: 'skills-sh', location: 'https://skills.sh',
+  configured: true, builtIn: true, managed: true, status: 'configured',
+}
 
 interface MarketTabProps extends PropsLocale<'skillStation'> {
   readonly workspace: string
 }
 
-type InstallState = { readonly phase: 'loading' | 'success' | 'error'; readonly message: string }
-
-function skillName(skill: MarketSkill): string {
-  return skill.skillName ?? ''
+function sourceError(body: unknown, t: MarketTranslate, status: number): string {
+  return safeMarketError(body, t('marketLoadFailed', { status: String(status) }))
 }
 
-function displayName(skill: MarketSkill): string {
-  const value = skill.skillNameCn ?? skill.displayName
-  return value !== undefined && value.trim() !== '' ? value : skillName(skill)
-}
-
-function description(skill: MarketSkill, fallback: string): string {
-  const value = skill.descriptionCn ?? skill.description
-  return value !== undefined && value.trim() !== '' ? value : fallback
-}
-
-function versions(skill: MarketSkill): string[] {
-  const values = (skill.versions ?? []).map(entry => entry.version.trim()).filter(Boolean)
-  const latest = skill.latestVersion ?? skill.version
-  if (latest !== undefined && latest.trim() !== '') values.unshift(latest.trim())
-  return [...new Set(values)]
-}
-
-function appendUnique(current: MarketSkill[], incoming: MarketSkill[]): MarketSkill[] {
-  const seen = new Set(current.map(skillName).filter(Boolean))
-  return current.concat(incoming.filter((skill) => {
-    const name = skillName(skill)
-    if (name !== '' && seen.has(name)) return false
-    if (name !== '') seen.add(name)
-    return true
-  }))
-}
-
-function safeError(body: unknown, fallback: string): string {
-  const record = body !== null && typeof body === 'object' ? body as Record<string, unknown> : {}
-  const raw = typeof record.error === 'string' ? record.error : fallback
-  return raw
-    .replace(/Bearer\s+[^\s,;]+/giu, 'Bearer [redacted]')
-    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/gu, '[redacted]')
-    .replace(/((?:api[-_ ]?)?token|authorization)\s*[:=]\s*[^\s,;]+/giu, '$1=[redacted]')
-}
-
-/** Skill market tab.
- * @param props - Workspace target and localized copy. */
+/** Skill market tab. */
 export function MarketTab(props: MarketTabProps): JSX.Element {
   const { t } = props
-  const [status, setStatus] = useState<{ configured: boolean; provider?: 'external' | 'htsc'; testMode?: boolean; userIdSource?: string } | null>(null)
-  const [statusLoading, setStatusLoading] = useState(true)
-  const [statusError, setStatusError] = useState('')
-  const [statusReload, setStatusReload] = useState(0)
+  const [sources, setSources] = useState<MarketSourceSummary[]>([])
+  const [activeSourceId, setActiveSourceId] = useState('skills-sh')
+  const [sourcesLoading, setSourcesLoading] = useState(true)
+  const [sourcesError, setSourcesError] = useState('')
+  const [sourcesReload, setSourcesReload] = useState(0)
   const [items, setItems] = useState<MarketSkill[]>([])
   const [keyword, setKeyword] = useState('')
   const [query, setQuery] = useState('')
@@ -73,75 +56,91 @@ export function MarketTab(props: MarketTabProps): JSX.Element {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [reload, setReload] = useState(0)
-  const [targetRoot, setTargetRoot] = useState('user-dsh')
-  const [conflict, setConflict] = useState<'skip' | 'replace'>('skip')
-  const [selectedVersions, setSelectedVersions] = useState<Record<string, string>>({})
-  const [installStates, setInstallStates] = useState<Record<string, InstallState>>({})
+  const [selectedSkill, setSelectedSkill] = useState<MarketSkill | null>(null)
+  const [detailVersion, setDetailVersion] = useState('')
+  const [inspection, setInspection] = useState<MarketInspection | null>(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [detailError, setDetailError] = useState('')
+  const [detailReload, setDetailReload] = useState(0)
+  const [modal, setModal] = useState<'add' | 'manage' | null>(null)
+  const [installSkill, setInstallSkill] = useState<MarketSkill | null>(null)
+  const [installed, setInstalled] = useState<Set<string>>(() => new Set())
   const requestSequence = useRef(0)
+  const detailSequence = useRef(0)
   const loadingRef = useRef(false)
+  const forceRefreshRef = useRef(false)
   const loadMoreRef = useRef<HTMLDivElement>(null)
-  const installing = useRef(new Set<string>())
+  const activeSource = sources.find(source => source.id === activeSourceId) ?? (sourcesLoading ? FALLBACK_SOURCE : undefined)
 
   useEffect(() => {
     let active = true
-    setStatusLoading(true)
-    setStatusError('')
-    void fetchMarketStatus().then((result) => {
+    setSourcesLoading(true)
+    setSourcesError('')
+    void fetchMarketSources().then(result => {
       if (!active) return
-      if (result.ok) setStatus(result.body)
-      else {
-        setStatus(null)
-        setStatusError(safeError(result.body, t('marketStatusFailed', { status: String(result.status) })))
+      if (!result.ok || !Array.isArray(result.body.items)) {
+        setSourcesError(sourceError(result.body, t, result.status))
+        return
       }
+      setSources(result.body.items)
+      setActiveSourceId(result.body.activeSourceId || result.body.items[0]?.id || 'skills-sh')
     }).catch((cause: unknown) => {
-      if (active) setStatusError(safeError({ error: String(cause) }, t('marketStatusFailed', { status: '-' })))
-    }).finally(() => { if (active) setStatusLoading(false) })
+      if (active) setSourcesError(safeMarketError({ error: String(cause) }, t('marketLoadFailed', { status: '-' })))
+    }).finally(() => { if (active) setSourcesLoading(false) })
     return () => { active = false }
-  }, [statusReload, t])
+  }, [sourcesReload, t])
 
   useEffect(() => {
-    if (status?.configured !== true) {
+    if (sourcesLoading || activeSource === undefined || !activeSource.configured) {
       requestSequence.current += 1
       loadingRef.current = false
-      setItems([])
-      setHasMore(false)
-      setLoading(false)
-      setError('')
-      setPage(1)
+      setItems([]); setHasMore(false); setLoading(false); setError('')
       return
     }
     const sequence = ++requestSequence.current
     loadingRef.current = true
     setLoading(true)
     setError('')
-    void fetchMarketSkills({ keyword: query, page, pageSize: MARKET_PAGE_SIZE }).then((result) => {
+    const forceRefresh = forceRefreshRef.current
+    forceRefreshRef.current = false
+    void fetchMarketSkills({ sourceId: activeSource.id, keyword: query, page, pageSize: MARKET_PAGE_SIZE, ...(forceRefresh ? { forceRefresh: true } : {}) }).then(result => {
       if (sequence !== requestSequence.current) return
       if (!result.ok) {
         if (page === 1) { setItems([]); setHasMore(false) }
-        setError(safeError(result.body, t('marketLoadFailed', { status: String(result.status) })))
+        setError(sourceError(result.body, t, result.status))
         return
       }
       const next = Array.isArray(result.body.items) ? result.body.items : []
-      setItems(current => page === 1 ? appendUnique([], next) : appendUnique(current, next))
+      setItems(current => page === 1 ? appendMarketSkills([], next) : appendMarketSkills(current, next))
       setHasMore(result.body.hasMore === true)
     }).catch((cause: unknown) => {
       if (sequence !== requestSequence.current) return
       if (page === 1) { setItems([]); setHasMore(false) }
-      setError(safeError({ error: String(cause) }, t('marketLoadFailed', { status: '-' })))
+      setError(safeMarketError({ error: String(cause) }, t('marketLoadFailed', { status: '-' })))
     }).finally(() => {
-      if (sequence === requestSequence.current) {
-        loadingRef.current = false
-        setLoading(false)
-      }
+      if (sequence === requestSequence.current) { loadingRef.current = false; setLoading(false) }
     })
     return () => { requestSequence.current += 1 }
-  }, [page, query, reload, status?.configured, t])
+  }, [activeSource, page, query, reload, sourcesLoading, t])
 
   useEffect(() => {
-    if (targetRoot.startsWith('project-') && (props.workspace === '' || !targetRoot.endsWith(`:${props.workspace}`))) {
-      setTargetRoot('user-dsh')
-    }
-  }, [props.workspace, targetRoot])
+    if (selectedSkill === null || activeSource === undefined) return
+    const sequence = ++detailSequence.current
+    setDetailLoading(true)
+    setDetailError('')
+    void fetchMarketDetail({ sourceId: activeSource.id, skillName: marketSkillName(selectedSkill), version: detailVersion }).then(result => {
+      if (sequence !== detailSequence.current) return
+      if (!result.ok) {
+        setInspection(null)
+        setDetailError(sourceError(result.body, t, result.status))
+        return
+      }
+      setInspection(result.body.inspection ?? null)
+    }).catch((cause: unknown) => {
+      if (sequence === detailSequence.current) setDetailError(safeMarketError({ error: String(cause) }, t('marketLoadFailed', { status: '-' })))
+    }).finally(() => { if (sequence === detailSequence.current) setDetailLoading(false) })
+    return () => { detailSequence.current += 1 }
+  }, [activeSource, detailReload, detailVersion, selectedSkill, t])
 
   const requestNextPage = useCallback(() => {
     if (!hasMore || error !== '' || loadingRef.current) return
@@ -153,196 +152,168 @@ export function MarketTab(props: MarketTabProps): JSX.Element {
   useEffect(() => {
     const sentinel = loadMoreRef.current
     if (sentinel === null || !hasMore || loading || error !== '' || typeof IntersectionObserver !== 'function') return
-    const observer = new IntersectionObserver((entries) => {
+    const observer = new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting)) requestNextPage()
-    }, { root: sentinel.closest('.ss_body'), rootMargin: '320px 0px', threshold: 0.01 })
+    }, { root: sentinel.closest('.ss_marketListScroll'), rootMargin: '320px 0px', threshold: 0.01 })
     observer.observe(sentinel)
     return () => { observer.disconnect() }
   }, [error, hasMore, items.length, loading, requestNextPage])
 
-  const reset = (): void => {
+  const resetBrowse = (): void => {
     requestSequence.current += 1
-    loadingRef.current = true
-    setLoading(true)
-    setItems([])
-    setHasMore(false)
+    detailSequence.current += 1
+    loadingRef.current = false
+    setItems([]); setHasMore(false); setError(''); setPage(1)
+    setSelectedSkill(null); setInspection(null); setDetailError('')
+  }
+
+  const changeSource = (sourceId: string): void => {
+    if (sourceId === activeSourceId) return
+    const previous = activeSourceId
+    resetBrowse()
+    setActiveSourceId(sourceId)
+    void activateMarketSource(sourceId).then(result => {
+      if (!result.ok) {
+        setSourcesError(safeMarketError(result.body, t('marketV2ActivateFailed', { status: String(result.status) })))
+        resetBrowse()
+        setActiveSourceId(previous)
+      }
+    }).catch((cause: unknown) => {
+      setSourcesError(safeMarketError({ error: String(cause) }, t('marketV2ActivateFailed', { status: '-' })))
+      resetBrowse()
+      setActiveSourceId(previous)
+    })
+  }
+
+  const refresh = (): void => {
+    forceRefreshRef.current = true
+    requestSequence.current += 1
     setError('')
     setPage(1)
     setReload(value => value + 1)
   }
 
-  const submitSearch = (): void => {
+  const submitSearch = useCallback((force = false): void => {
     const next = keyword.trim()
-    requestSequence.current += 1
-    loadingRef.current = true
-    setLoading(true)
+    if (next === query && !force) return
     setItems([])
     setHasMore(false)
-    setError('')
-    setQuery(next)
     setPage(1)
-    if (next === query) setReload(value => value + 1)
+    setQuery(next)
+    if (force) setReload(value => value + 1)
+  }, [keyword, query])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => submitSearch(), 350)
+    return () => { window.clearTimeout(timer) }
+  }, [keyword, submitSearch])
+
+  const clearSearch = (): void => {
+    setKeyword('')
+    setItems([])
+    setHasMore(false)
+    setPage(1)
+    setQuery('')
+    setReload(value => value + 1)
   }
 
-  const install = (skill: MarketSkill, version: string, key: string): void => {
-    const name = skillName(skill)
-    if (skill.installable !== true || name === '' || version === '' || installing.current.has(key)) return
-    installing.current.add(key)
-    setInstallStates(previous => ({ ...previous, [key]: { phase: 'loading', message: t('marketInstalling') } }))
-    void installMarketSkill({
-      skillName: name,
-      version,
-      targetRoot,
-      conflict,
-      ...(props.workspace === '' ? {} : { workspace: props.workspace }),
-    }).then((result) => {
-      if (!result.ok) {
-        setInstallStates(previous => ({
-          ...previous,
-          [key]: { phase: 'error', message: safeError(result.body, t('marketInstallFailed', { status: String(result.status) })) },
-        }))
-        return
-      }
-      if (result.body.outcome?.status === 'skipped') {
-        setInstallStates(previous => ({ ...previous, [key]: { phase: 'error', message: t('marketSkipped') } }))
-        return
-      }
-      const installedVersion = result.body.version ?? version
-      const target = result.body.outcome?.targetPath === undefined ? '' : ` → ${result.body.outcome.targetPath}`
-      const digest = result.body.sha256 === undefined ? '' : ` · SHA-256 ${result.body.sha256.slice(0, 12)}…`
-      setInstallStates(previous => ({
-        ...previous,
-        [key]: { phase: 'success', message: t('marketInstalled', { version: installedVersion, target, digest }) },
-      }))
-    }).catch((cause: unknown) => {
-      setInstallStates(previous => ({
-        ...previous,
-        [key]: { phase: 'error', message: safeError({ error: String(cause) }, t('marketInstallFailed', { status: '-' })) },
-      }))
-    }).finally(() => { installing.current.delete(key) })
+  const openDetail = (skill: MarketSkill): void => {
+    detailSequence.current += 1
+    setSelectedSkill(skill)
+    setDetailVersion(marketVersions(skill)[0] ?? '')
+    setInspection(null)
+    setDetailError('')
   }
 
-  if (statusLoading) return <div className="ss_empty">{t('marketChecking')}</div>
-  if (statusError !== '') return (
-    <div className="ss_marketNotice">
-      <div className="ss_err">{statusError}</div>
-      <button className="ss_btn" onClick={() => { setStatusReload(value => value + 1) }}>{t('marketRetry')}</button>
-    </div>
-  )
-  if (status?.configured !== true) return (
-    <div className="ss_marketNotice">
-      <div className="ss_name">{t('marketUnavailable')}</div>
-      <div className="ss_desc">{t('marketUnavailableHint')}</div>
-      <button className="ss_btn" onClick={() => { setStatusReload(value => value + 1) }}>{t('marketRecheck')}</button>
-    </div>
-  )
+  const applySources = (response: MarketSourcesResponse): void => {
+    setSources(response.items)
+    if (response.activeSourceId !== activeSourceId) {
+      resetBrowse()
+      setActiveSourceId(response.activeSourceId)
+    }
+  }
 
-  return (
-    <>
-      <div className="ss_row" style={{ justifyContent: 'space-between' }}>
-        <div className="ss_actions">
-          <span className="ss_badge on">{t('marketReady')}</span>
-          {status.provider === 'external' ? <span className="ss_badge info">{t('marketPublicProvider')}</span> : null}
-          {status.testMode === true ? <span className="ss_badge info">{t('marketTest')}</span> : null}
-          {status.userIdSource !== undefined ? <span className="ss_badge">{t('marketIdentity')}</span> : null}
-        </div>
-        <button className="ss_btn" disabled={loading} onClick={reset}>{t('refresh')}</button>
+  const sourceSaved = (source: MarketSourceSummary): void => {
+    setSources(current => [...current.filter(item => item.id !== source.id), source])
+    resetBrowse()
+    setActiveSourceId(source.id)
+    setModal(null)
+  }
+
+  const openInstall = (skill: MarketSkill): void => { setInstallSkill(skill) }
+  const markInstalled = (skill: MarketSkill): void => {
+    if (activeSource === undefined) return
+    const key = marketKey(activeSource.id, marketSkillName(skill))
+    setInstalled(previous => new Set([...previous, key]))
+  }
+
+  if (sourcesLoading) return <div className="ss_empty">{t('marketChecking')}</div>
+  if (sourcesError !== '') return <div className="ss_marketNotice"><div className="ss_err">{sourcesError}</div><button className="ss_btn" onClick={() => setSourcesReload(value => value + 1)}>{t('marketRetry')}</button></div>
+  if (activeSource === undefined || sources.length === 0) return <div className="ss_marketNotice"><div className="ss_name">{t('marketUnavailable')}</div><div className="ss_desc">{t('marketV2NoSources')}</div><button className="ss_btn" onClick={() => setModal('add')}>{t('marketV2AddSource')}</button></div>
+
+  return <>
+    {selectedSkill !== null ? <MarketDetail
+      skill={selectedSkill}
+      source={activeSource}
+      inspection={inspection}
+      loading={detailLoading}
+      error={detailError}
+      installed={installed.has(marketKey(activeSource.id, marketSkillName(selectedSkill)))}
+      version={detailVersion}
+      t={t}
+      onBack={() => { setSelectedSkill(null); setInspection(null); setDetailError('') }}
+      onInstall={() => openInstall(selectedSkill)}
+      onRetry={() => setDetailReload(value => value + 1)}
+      onVersionChange={version => { setDetailVersion(version); setInspection(null) }}
+    /> : <section className="ss_marketHome">
+      <MarketSourcePicker sources={sources} activeSource={activeSource} onChange={changeSource} onAdd={() => setModal('add')} onManage={() => setModal('manage')} t={t}/>
+      <div className="ss_marketSearch ss_searchWrap">
+        <MarketIcon name="search"/>
+        <input className="ss_search" data-testid="market-search" value={keyword} onChange={event => setKeyword(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') submitSearch(true) }} placeholder={t('marketV2SearchSource', { source: activeSource.label })}/>
+        {keyword !== '' ? <button className="ss_iconBtn ss_clearSearch" onClick={clearSearch} aria-label={t('marketV2ClearSearch')}><MarketIcon name="close" size={12}/></button> : null}
       </div>
-      <div className="ss_marketSearch">
-        <input
-          className="ss_search"
-          value={keyword}
-          placeholder={t('marketSearch')}
-          onChange={(event) => { setKeyword(event.target.value) }}
-          onKeyDown={(event) => { if (event.key === 'Enter') submitSearch() }}
-        />
-        <button className="ss_btn primary" disabled={loading} onClick={submitSearch}>{t('search')}</button>
-      </div>
-      <div className="ss_row" style={{ justifyContent: 'space-between' }}>
-        <select className="ss_select" aria-label={t('importTarget')} value={targetRoot} onChange={(event) => { setTargetRoot(event.target.value) }} title={t('importTarget')}>
-          <option value="user-dsh">{t('root.userDsh')}</option>
-          <option value="user-agents">{t('root.userAgents')}</option>
-          {props.workspace === '' ? null : <option value={`project-dsh:${props.workspace}`}>{t('root.projectDsh')}</option>}
-          {props.workspace === '' ? null : <option value={`project-agents:${props.workspace}`}>{t('root.projectAgents')}</option>}
-        </select>
-        <select className="ss_select" aria-label={t('conflictPolicy')} value={conflict} onChange={(event) => { setConflict(event.target.value === 'replace' ? 'replace' : 'skip') }} title={t('conflictPolicy')}>
-          <option value="skip">{t('conflictSkip')}</option>
-          <option value="replace">{t('conflictReplace')}</option>
-        </select>
-      </div>
-      {error !== '' && items.length === 0 ? (
-        <div className="ss_marketNotice"><div className="ss_err">{error}</div><button className="ss_btn" onClick={reset}>{t('marketRetry')}</button></div>
-      ) : null}
-      {loading && items.length === 0 ? <div className="ss_empty">{t('marketLoading')}</div> : null}
-      {!loading && error === '' && items.length === 0 ? <div className="ss_empty">{t('marketEmpty')}</div> : null}
-      {items.length > 0 ? (
-        <div className="ss_marketGrid">
-          {items.map((skill, index) => {
-            const name = skillName(skill)
-            const key = name === '' ? `market-skill-${String(index)}` : name
-            const shownName = displayName(skill)
-            const availableVersions = versions(skill)
-            const chosen = selectedVersions[key] !== undefined && availableVersions.includes(selectedVersions[key] ?? '')
-              ? selectedVersions[key] ?? ''
-              : availableVersions[0] ?? ''
-            const state = installStates[key]
-            const requiresAuthorization = skill.requiresAuthorization === true || skill.canDownload === false
-            return (
-              <article className="ss_card ss_marketCard" key={key}>
-                <div className="ss_cardHead">
-                  <span className="ss_name" title={name}>{shownName}</span>
-                  {skill.category === undefined ? null : <span className="ss_badge info">{skill.category}</span>}
-                </div>
-                {shownName !== name && name !== '' ? <div className="ss_meta">{name}</div> : null}
-                <div className="ss_desc" title={description(skill, t('noDescription'))}>{description(skill, t('noDescription'))}</div>
-                {(skill.tags ?? []).length === 0 ? null : (
-                  <div className="ss_marketTags" aria-label={t('tags')}>{(skill.tags ?? []).map(tag => <span className="ss_badge" key={tag}>{tag}</span>)}</div>
-                )}
-                {skill.ownerName === undefined ? null : <div className="ss_meta">{t('marketOwner', { owner: skill.ownerName })}</div>}
-                <div className="ss_meta">{t('marketDownloads', { count: String(skill.downloadCount ?? 0) })}</div>
-                {skill.installable === true ? null : requiresAuthorization ? (
-                  <div className="ss_err">{t('marketAuthorization')}</div>
-                ) : <div className="ss_err">{t('marketInvalidIdentity')}</div>}
-                <select
-                  className="ss_select"
-                  value={chosen}
-                  aria-label={t('marketVersionLabel', { name: shownName })}
-                  disabled={availableVersions.length === 0 || state?.phase === 'loading'}
-                  onChange={(event) => {
-                    setSelectedVersions(previous => ({ ...previous, [key]: event.target.value }))
-                    setInstallStates((previous) => {
-                      const next = { ...previous }
-                      Reflect.deleteProperty(next, key)
-                      return next
-                    })
-                  }}
-                >
-                  {availableVersions.length === 0
-                    ? <option value="">{t('marketNoVersion')}</option>
-                    : availableVersions.map(version => <option value={version} key={version}>{version}</option>)}
-                </select>
-                {state === undefined ? null : <div className={state.phase === 'error' ? 'ss_err' : state.phase === 'success' ? 'ss_ok' : 'ss_meta'}>{state.message}</div>}
-                <div className="ss_actions" style={{ justifyContent: 'flex-end', marginTop: 'auto' }}>
-                  <button
-                    className="ss_btn primary"
-                    disabled={skill.installable !== true || chosen === '' || name === '' || state?.phase === 'loading'}
-                    onClick={() => { install(skill, chosen, key) }}
-                  >{state?.phase === 'loading' ? t('installing') : t('marketInstallVersion', { version: chosen })}</button>
-                </div>
+      <div className="ss_marketResultMeta"><span>{query === '' ? t('marketV2BrowseHint') : t('marketV2ResultCount', { count: String(items.length) })}</span><button className="ss_iconBtn" data-testid="market-refresh" onClick={refresh} disabled={loading} title={t('marketV2RefreshSource')} aria-label={t('marketV2RefreshSource')}><span className={loading ? 'ss_spin' : ''}><MarketIcon name="refresh" size={13}/></span></button></div>
+      {!activeSource.configured ? <div className="ss_marketNotice"><div className="ss_name">{t('marketUnavailable')}</div><div className="ss_desc">{t('marketV2SourceNotConfigured')}</div><button className="ss_btn" onClick={() => setModal('manage')}>{t('marketV2ManageSources')}</button></div> : <>
+        {error !== '' && items.length === 0 ? <div className="ss_marketNotice"><div className="ss_err">{error}</div><button className="ss_btn" onClick={refresh}>{t('marketRetry')}</button></div> : null}
+        <div className="ss_marketListScroll">
+          <div className="ss_marketGrid">
+            {loading && items.length === 0 ? [1,2,3,4,5,6].map(index => <div className="ss_marketCard ss_skeletonCard" key={index}><div className="ss_skeleton ss_skeletonName"/><div className="ss_skeleton ss_skeletonText"/><div className="ss_skeleton ss_skeletonMeta"/></div>) : null}
+            {!loading && error === '' && items.length === 0 ? <div className="ss_empty ss_marketEmpty">
+              <span>{query === '' ? t('marketEmpty') : t('marketNoMatches', { query })}</span>
+              {query !== '' ? <button className="ss_btn" onClick={clearSearch}>{t('marketV2ClearSearch')}</button> : null}
+            </div> : null}
+            {items.map((skill, index) => {
+              const name = marketSkillName(skill)
+              const key = name === '' ? `market-skill-${index}` : name
+              const shownName = marketDisplayName(skill)
+              const description = marketDescription(skill)
+              const installedHere = installed.has(marketKey(activeSource.id, name))
+              const version = marketVersions(skill)[0] ?? ''
+              return <article className="ss_card ss_marketCard" data-testid={`market-card-${name}`} key={key} tabIndex={0} onClick={() => openDetail(skill)} onKeyDown={event => { if (event.key === 'Enter') openDetail(skill) }}>
+                <div className="ss_cardHead"><span className="ss_name" title={name}>{shownName}</span>{installedHere ? <span className="ss_installed">{t('marketV2Installed')}</span> : null}</div>
+                {description !== '' ? <div className="ss_desc" title={description}>{description}</div> : null}
+                <div className="ss_meta ss_marketPublisher">{skill.ownerName ?? name}{skill.downloadCount !== undefined && skill.downloadCount > 0 ? ` · ${t('marketDownloads', { count: String(skill.downloadCount) })}` : ''}</div>
+                <div className="ss_actions ss_marketCardActions"><button className="ss_btn ss_installBtn" data-testid={`market-install-${name}`} disabled={skill.installable !== true || version === '' || installedHere} onClick={event => { event.stopPropagation(); openInstall(skill) }}>{installedHere ? t('marketV2Installed') : t('marketV2Install')}</button></div>
               </article>
-            )
-          })}
+            })}
+          </div>
+          {items.length > 0 ? <div className="ss_marketLoadMore" ref={loadMoreRef} aria-live="polite">
+            {error !== '' ? <><span className="ss_err">{error}</span><button className="ss_btn" disabled={loading} onClick={refresh}>{t('marketRetryPage', { page: String(page) })}</button></> : loading ? <span className="ss_meta">{t('marketLoadingMore')}</span> : hasMore ? <button className="ss_btn" onClick={requestNextPage}>{t('marketLoadMore')}</button> : <span className="ss_meta">{t('marketAllLoaded', { count: String(items.length) })}</span>}
+          </div> : null}
         </div>
-      ) : null}
-      {items.length > 0 ? (
-        <div className="ss_marketLoadMore" ref={loadMoreRef} aria-live="polite">
-          {error !== '' ? (
-            <><span className="ss_err">{error}</span><button className="ss_btn" disabled={loading} onClick={() => { setReload(value => value + 1) }}>{t('marketRetryPage', { page: String(page) })}</button></>
-          ) : loading ? <span className="ss_meta">{t('marketLoadingMore')}</span>
-            : hasMore ? <button className="ss_btn" onClick={requestNextPage}>{t('marketLoadMore')}</button>
-              : <span className="ss_meta">{t('marketAllLoaded', { count: String(items.length) })}</span>}
-        </div>
-      ) : null}
-    </>
-  )
+      </>}
+    </section>}
+    {modal === 'add' ? <AddMarketSourceDialog t={t} onClose={() => setModal(null)} onSaved={sourceSaved}/> : null}
+    {modal === 'manage' ? <ManageMarketSourcesDialog sources={sources} t={t} onClose={() => setModal(null)} onAdd={() => setModal('add')} onChanged={applySources}/> : null}
+    {installSkill !== null ? <MarketInstallDialog
+      key={marketKey(activeSource.id, marketSkillName(installSkill))}
+      skill={installSkill}
+      source={activeSource}
+      version={selectedSkill !== null && marketSkillName(selectedSkill) === marketSkillName(installSkill) ? detailVersion : marketVersions(installSkill)[0] ?? ''}
+      workspace={props.workspace}
+      t={t}
+      onClose={() => setInstallSkill(null)}
+      onInstalled={markInstalled}
+    /> : null}
+  </>
 }

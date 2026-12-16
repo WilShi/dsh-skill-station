@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>Skill Station UI harness</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #0f1115; color: #e6e6e6; font-family: -apple-system, "PingFang SC", "Helvetica Neue", Arial, sans-serif; }
+
+  :root {
+    color-scheme: dark;
+    --dsw-alias-bg-base: #151517;
+    --dsw-alias-bg-layer-1: #232324;
+    --dsw-alias-bg-layer-2: #2c2c2e;
+    --dsw-alias-bg-layer-3: #353638;
+    --dsw-alias-label-primary: #f9fafb;
+    --dsw-alias-label-secondary: #cfd3d6;
+    --dsw-alias-label-tertiary: #adb2b8;
+    --dsw-alias-label-primary-foreground: #ffffff;
+    --dsw-alias-border-l2: rgba(255, 255, 255, 0.12);
+    --dsw-alias-border-l3: rgba(255, 255, 255, 0.16);
+    --dsw-alias-markdown-code-block: #1b1b1c;
+    --dsw-alias-scrollbar-bg-l2: #65676b;
+    --dsw-alias-interactive-bg-hover: rgba(255, 255, 255, 0.08);
+    --dsw-alias-bg-mask-1: rgba(0, 0, 0, 0.5);
+    --dsw-alias-bg-mask-2: rgba(0, 0, 0, 0.2);
+    --dsw-alias-state-business-primary: #4176e6;
+    --dsw-alias-state-success-primary: #22c55e;
+    --dsw-alias-state-error-primary: #f25a5a;
+    --dsw-elevation-prominent: 0 18px 48px rgba(0, 0, 0, 0.45);
+  }
+  #root { padding: 16px; min-height: 100vh; box-sizing: border-box; }
+  body { overflow: hidden; }
+  .harness-note { font: 12px/1.5 -apple-system, sans-serif; color: #8a8f98; padding: 4px 2px 12px; }
+</style>
+</head>
+<body>
+<div id="root"><div id="station"></div></div>
+<script src="/dist/react-globals.js"></script>
+<script>
+  window.__harnessRequire = (name) => {
+    if (name === 'react') return window.React
+    if (name === 'react/jsx-runtime') return window.ReactJSXRuntime
+    if (name === 'react-dom') return window.ReactDOM
+    if (name === 'react-dom/client') return window.ReactDOMClient
+    throw new Error('unknown external: ' + name)
+  }
+  window.__ModuleLoader__ = {
+    load({ id, factory }) {
+      const module = { exports: {} }
+      const exported = factory(window.__harnessRequire)
+      window.__station = { id, module: exported ?? module.exports }
+    },
+  }
+</script>
+<script src="/dist/client.js"></script>
+<script>
+  (async () => {
+    const dictionaries = {}
+    let activeNs = 'skillStation'
+    const t = (key, params) => {
+      const dict = dictionaries[activeNs] ?? {}
+      let text = dict[key] ?? key
+      if (params) for (const [k, v] of Object.entries(params)) text = text.split('{' + k + '}').join(String(v))
+      return text
+    }
+    const registered = []
+    const ctx = {
+      locale: {
+        bind: (ns) => { activeNs = ns; return t },
+        register: (ns, dict) => { dictionaries[ns] = dict.zh ?? dict.en ?? dict; return () => {} },
+      },
+      slots: {
+        inject: (_name, cb) => cb(),
+        register: (meta, component) => { registered.push({ meta, component }); return () => {} },
+      },
+      effect: (fn) => { fn(); return () => {} },
+    }
+    ;window.__station.module.apply(ctx)
+    window.__harnessRegistered = registered
+    const section = registered.find((entry) => entry.meta.name === 'settings.section')
+    const footer = registered.find((entry) => entry.meta.name === 'sidebar.footer.action')
+    window.__harnessMode = new URLSearchParams(location.search).get('mode') ?? 'settings'
+    const target = window.__harnessMode === 'footer' ? footer : section
+    const React = window.React
+    const ReactDOMClient = window.ReactDOMClient
+    const root = ReactDOMClient.createRoot(document.getElementById('station'))
+    root.render(React.createElement(target.component, { t, wide: true }))
+    window.__harnessReady = true
+  })().catch((error) => { window.__harnessError = String(error && error.stack || error) })
+</script>
+</body>
+</html>

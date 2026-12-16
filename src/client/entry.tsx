@@ -7,7 +7,7 @@ import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
-import { useEffect, useState, type JSX } from 'react'
+import { useEffect, useRef, useState, type JSX } from 'react'
 import { createPortal } from 'react-dom'
 import { StationApp } from './App.tsx'
 import { en, zh, type SkillStationLocaleKey } from './locales.ts'
@@ -45,15 +45,44 @@ interface StationFooterButtonProps extends PropsLocale<'skillStation'> {
 
 function StationFooterButton(props: StationFooterButtonProps): JSX.Element {
   const [open, setOpen] = useState(false)
+  const panelRef = useRef<HTMLDivElement | null>(null)
+  const restoreRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
     if (!open) return
+    restoreRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const panel = panelRef.current
+    panel?.focus()
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setOpen(false)
+      if (event.key === 'Escape') {
+        // Popovers and dialogs inside the panel own Escape; only close the
+        // drawer when none of them is open.
+        if (panel?.querySelector('.ss_dialog, .ss_sourceMenu') != null) return
+        event.preventDefault()
+        setOpen(false)
+        return
+      }
+      if (event.key !== 'Tab' || panel === null) return
+      if (panel.querySelector('.ss_dialog') !== null) return
+      const nodes = [...panel.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      )].filter(element => element.offsetParent !== null)
+      if (nodes.length === 0) return
+      const first = nodes[0]
+      const last = nodes[nodes.length - 1]
+      const active = document.activeElement
+      if (event.shiftKey && (active === first || active === panel)) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault()
+        first.focus()
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => {
       window.removeEventListener('keydown', onKey)
+      restoreRef.current?.focus?.()
     }
   }, [open])
 
@@ -67,7 +96,10 @@ function StationFooterButton(props: StationFooterButtonProps): JSX.Element {
       <div
         className="ss_panel"
         role="dialog"
+        aria-modal="true"
         aria-label={props.t('nav')}
+        tabIndex={-1}
+        ref={panelRef}
         onClick={(event) => {
           event.stopPropagation()
         }}
@@ -114,7 +146,7 @@ function StationFooterButton(props: StationFooterButtonProps): JSX.Element {
 
 function StationSettingsSection(props: PropsLocale<'skillStation'>): JSX.Element {
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: 'min(720px, calc(100vh - 180px))', minHeight: 360 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: 'auto', maxHeight: 'min(720px, calc(100vh - 180px))', minHeight: 0 }}>
       <StationApp embedded t={props.t} />
     </div>
   )

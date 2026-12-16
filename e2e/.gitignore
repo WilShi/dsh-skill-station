@@ -1,0 +1,6 @@
+dist/
+tmp-home*/
+screenshots/
+harness-url.txt
+harness-home.txt
+verification.json

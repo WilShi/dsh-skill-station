@@ -1,6 +1,6 @@
 {
   "name": "dsh-skill-station",
-  "version": "0.2.1",
+  "version": "0.4.0",
   "description": "Skill management for DeepSeek Harness: browse built-in and local skills, import agent skills, and install skills from a credential-free public market (or an employee-scoped Skill Hub). · DSH 技能站：浏览内置与本地技能，一键导入各家 agent 技能，并从公共技能市场或企业内部 Skill Hub 安装技能。",
   "publishConfig": {
     "access": "public"
@@ -36,6 +36,7 @@
     "LICENSE"
   ],
   "engines": {
+    "dsh": ">=0.2.1-rc.5 <0.4.0-0",
     "node": "^22.19.0 || ^24.0.0"
   },
   "scripts": {
