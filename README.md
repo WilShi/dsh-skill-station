@@ -11,14 +11,15 @@ English | [中文](README.zh.md)
 
 Skill Station gives DeepSeek Harness one place to manage the skills an agent can use. It lists every skill under the DSH home, the shared agents directory, and each workspace; it imports skills that already exist in Claude Code, Codex CLI, Cursor, and Gemini CLI libraries; and it installs new skills from dropped folders, ZIP archives, local paths, or a public Agent Skills market. The market needs no account or token, and it lives in the browser UI; the Host keeps every credential, network call, and filesystem write.
 
-## What's new in 0.4.0
+## What's new in 0.5.0
 
-- **DSH 0.3.0-rc.2 support** (0.2.2-rc.5 is still compatible): the package now declares `engines.dsh: ">=0.2.1-rc.5 <0.4.0-0"`, so both runtimes accept it without an exemption. Verified on an isolated 0.3.0-rc.2 web profile: the Host row is active, `/skill-station/api/skills` returns 200 with the session cookie (401 without), and the drawer and Settings section render with zero console errors.
-- **Skill market v2** (from the 0.3.2 work tree): multiple named sources with add, test, activate and delete; per-source search, cache and refresh; canonical archive detail with the real `SKILL.md`, rendered Markdown, frontmatter, files and license; `sourceId`/`sourceKind` source records; and a compact two-column market layout.
+- **DSH 0.4.0-rc.1 support** (0.3.0-rc.2 and 0.2.2-rc.5 remain accepted): the package declares `engines.dsh: ">=0.2.1-rc.5 <0.5.0-0"`. DSH 0.4's workspace store v3 removed `Workspace.path`; workspace discovery now reads the main directory of a workspace's default environment with `ctx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)`, keeping the 0.3 `path` as a fallback. The workspace picker, workspace-scoped library, diagnose, import, install and market requests all follow the same directory. Several 0.4 workspaces that share a main directory collapse to one picker row because this API is directory-scoped.
+- **Verified on DSH 0.4.0-rc.1**: Host row active, every workspace path returned by `/roots`, and the sidebar drawer and Settings section console-clean. See [CHANGELOG.md](CHANGELOG.md) for the 0.4.0 notes (DSH 0.3.0-rc.2 support and skill market v2).
 
 ## Contents
 
-- [What's new in 0.4.0](#whats-new-in-040)
+- [What's new in 0.5.0](#whats-new-in-050)
+- [Changelog](CHANGELOG.md)
 - [Screenshots](#screenshots)
 - [Features](#features)
 - [Requirements](#requirements)
@@ -104,9 +105,15 @@ The screenshots come from a local harness that drives the real Host API; the mar
 
 ## Requirements
 
-- DSH 0.3.0-rc.2 or 0.2.2-rc.5 (web / desktop profiles). The bundle declares `engines.dsh: ">=0.2.1-rc.5 <0.4.0-0"` and peers on `@deepseek-ai/cordis ^4.0.5` and the 0.2.1 client shell packages (0.3.0 keeps the same slot and locale APIs).
-- Node.js 22.19 or newer on the 22.x line, or Node.js 24 (follow the Node requirement of the DSH runtime you run).
+- DSH 0.4.0-rc.1, 0.3.0-rc.2, or 0.2.2-rc.5 (web / desktop profiles). The bundle declares `engines.dsh: ">=0.2.1-rc.5 <0.5.0-0"` and peers on `@deepseek-ai/cordis ^4.0.5` and the 0.2.1 client shell packages (the slot and locale APIs are unchanged in 0.3 and 0.4).
+- Node.js 22.19 or newer on the 22.x line, or Node.js 24 (follow the Node requirement of the DSH runtime you run; DSH 0.4.0-rc.1 requires Node `^24.22.3 || >=26.13.1`).
 - Any operating system DSH already supports. Paths follow DSH conventions and honor `$DSH_HOME`.
+
+| DSH release | Status | Evidence |
+| --- | --- | --- |
+| 0.4.0-rc.1 | Verified | isolated `desktop040` profile: Host row active, workspace v3 directories resolved, drawer + Settings console-clean |
+| 0.3.0-rc.2 | Verified (0.4.0 build) | isolated `desktop030` profile: Host row active, `/skills` 200 with cookie and 401 without, console-clean UI |
+| 0.2.2-rc.5 | Supported | the same `webServer.register` / `ctx.get` / slot / locale API surface; the 0.3 `Workspace.path` fallback is kept |
 
 ## Install
 
@@ -349,6 +356,20 @@ The 0.2.1 Host API was exercised against a real HTTP server and the real network
 | Isolation | the real `~/.dsh` tree was byte-identical before and after the run |
 
 The test harness rebuilt the Host API from source, drove it through real `node:http` requests, and verified the installed files against a separately downloaded upstream archive. Network timings vary by machine and route; the counts and digests above are from that run.
+
+### DSH 0.4.0-rc.1 check
+
+The 0.5.0 build was loaded by DSH 0.4.0-rc.1 in an isolated `DSH_HOME` (cloned `desktop040` profile, source repository symlinked into `node_modules`, Node.js 24.24.0, port 63463):
+
+| Check | Result |
+| --- | --- |
+| `pluginManager/listPlugins` | `include:dsh-skill-station` → `enabled:true`, `fiberPhase:"active"` (the only non-active row is the pre-existing, unrelated `agentos-context`) |
+| Compatibility gate | accepted through `engines.dsh`; no version exemption |
+| Workspace v3 | after the v2→v3 migration (5 workspaces), `/skill-station/api/roots` returns all 5 `{ path, title }` rows from their default environments; before the fix the same rows had no `path`. On a fresh empty home, a workspace created with the 0.4 `workspace/create` RPC appears in `/roots` too |
+| Workspace-scoped API | `GET /skill-station/api/skills?workspace=<mainDirectory>` → 200 with both project roots; unknown workspace → 400 `UNKNOWN_WORKSPACE`; no cookie → 401 |
+| Host API | `/roots`, `/skills`, `/diagnose`, `/scenes`, `/trash`, `/market/sources` and `/market/status` → 200 with the login cookie |
+| Browser UI | sidebar “技能站” opens the drawer; the workspace selector lists the 5 workspace directories (and the API-created one on the fresh home); all five tabs render; the Settings section mounts; 0 console errors and 0 page errors |
+| Build gates | `npm run typecheck`, `npm test` (14 files / 127 tests), `npm run build`, `npm run smoke` pass |
 
 ### DSH 0.3.0-rc.2 check
 

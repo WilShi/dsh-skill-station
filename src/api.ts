@@ -94,9 +94,44 @@ const DEFAULT_MAX_BODY_BYTES = 64 * 1024 * 1024
 const API_PREFIX = '/skill-station/api'
 const MARKET_SOURCE_RECORD_FILE = '.dsh-skillhub.json'
 
+/**
+ * Minimal structural view of one host workspace record. DSH 0.3 stores its
+ * directory on the workspace (`path`); DSH 0.4 (workspace store v3) replaces
+ * it with `defaultEnvironmentId`, whose environment owns the main directory.
+ */
+interface WorkspaceLike {
+  /** 0.3 and earlier: the workspace directory. Removed by the 0.4 workspace store. */
+  path?: string
+  /** 0.4 and later: the default environment the workspace owns. */
+  defaultEnvironmentId?: string
+  title?: string
+}
+
 /** Minimal structural view of the host workspace registry (optional service). */
 interface WorkspaceRegistryLike {
-  list(): { path: string; title?: string }[]
+  list(): WorkspaceLike[]
+  /** 0.4 environment store; absent on 0.3, where `Workspace.path` is used instead. */
+  environments?: {
+    /** Main directory of an environment (the directory a new Session starts in). */
+    mainDirectory(id: string): string
+  }
+}
+
+/**
+ * Resolve the directory a workspace stands for: the 0.3 `path` when present,
+ * otherwise the main directory of its 0.4 default environment.
+ */
+function workspaceDirectory(registry: WorkspaceRegistryLike, ws: WorkspaceLike): string | undefined {
+  if (typeof ws.path === 'string' && ws.path.length > 0) return ws.path
+  if (typeof ws.defaultEnvironmentId === 'string' && ws.defaultEnvironmentId.length > 0) {
+    try {
+      const path = registry.environments?.mainDirectory(ws.defaultEnvironmentId)
+      if (typeof path === 'string' && path.length > 0) return path
+    } catch {
+      // An environment that cannot be read must not hide the other workspaces.
+    }
+  }
+  return undefined
 }
 
 /** Minimal structural view of the host skill registry. */
@@ -147,7 +182,17 @@ export function makeApiHandler(
     const registry = ctx.get('workspaceRegistry') as WorkspaceRegistryLike | undefined
     if (registry === undefined) return []
     try {
-      return registry.list().map(ws => ({ path: ws.path, title: ws.title ?? ws.path }))
+      const seen = new Set<string>()
+      const rows: { path: string; title: string }[] = []
+      for (const ws of registry.list()) {
+        const path = workspaceDirectory(registry, ws)
+        // This API addresses a workspace by its directory. 0.4 allows several
+        // workspaces to share a main directory; collapse those to one row.
+        if (path === undefined || seen.has(path)) continue
+        seen.add(path)
+        rows.push({ path, title: ws.title ?? path })
+      }
+      return rows
     } catch {
       return []
     }

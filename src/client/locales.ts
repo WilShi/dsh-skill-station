@@ -6,7 +6,7 @@ export const en = {
   locale: 'en-US',
   nav: 'Skill Station',
   close: 'Close',
-  version: 'dsh-skill-station 0.4.0',
+  version: 'dsh-skill-station 0.5.0',
   tabLibrary: 'Library',
   tabMarket: 'Skill market',
   tabImport: 'Import',
@@ -232,7 +232,7 @@ export type SkillStationLocaleKey = keyof typeof en
 /** Chinese copy for Skill Station. */
 export const zh: Record<SkillStationLocaleKey, string> = {
   ...marketZh,
-  locale: 'zh-CN', nav: '技能站', close: '关闭', version: 'dsh-skill-station 0.4.0',
+  locale: 'zh-CN', nav: '技能站', close: '关闭', version: 'dsh-skill-station 0.5.0',
   tabLibrary: '技能库', tabMarket: 'Skill 市场', tabImport: '导入技能', tabInstall: '安装技能', tabTrash: '回收站',
   scope: '作用域', scopeGlobal: '全局（用户技能）', rootUserDsh: '全局 ~/.dsh/skills', rootUserAgents: '共享 ~/.agents/skills',
   rootProjectDsh: '项目 .dsh/skills', rootProjectAgents: '项目 .agents/skills', target: '目标', targetTitle: '安装目标', conflictTitle: '同名冲突策略',

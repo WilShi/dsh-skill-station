@@ -11,14 +11,15 @@
 
 技能站把 Agent 能用的技能收进一个页面：列出 DSH 家目录、共享 agents 目录和每个工作区下的全部技能；从 Claude Code、Codex CLI、Cursor、Gemini CLI 的现有技能库一键导入；也可以通过拖拽文件夹、ZIP、本地路径或公开 Agent Skills 市场安装新技能。公开市场不需要账号或令牌，入口在浏览器界面里，而凭据、网络请求和文件写入始终留在 Host 侧。
 
-## 0.4.0 新增
+## 0.5.0 新增
 
-- **支持 DSH 0.3.0-rc.2**（同时保持 0.2.2-rc.5 兼容）：新增 `engines.dsh: ">=0.2.1-rc.5 <0.4.0-0"`，两个版本都无需豁免即可通过兼容门禁。在隔离的 0.3.0-rc.2 web profile 实测：Host 行 active；带登录 cookie 的 `/skill-station/api/skills` 返回 200（无 cookie 401）；侧边栏抽屉与设置页正常渲染，console 无错误。
-- **技能市场 v2**（来自 0.3.2 工作副本）：多个具名市场源，可添加、测试、切换、删除；按源搜索、缓存与刷新；规范化归档详情展示真实 `SKILL.md`、Markdown 渲染、frontmatter、文件清单与许可；`sourceId`/`sourceKind` 来源记录；紧凑的两列市场卡片布局。
+- **支持 DSH 0.4.0-rc.1**（仍接受 0.3.0-rc.2 与 0.2.2-rc.5）：本包声明 `engines.dsh: ">=0.2.1-rc.5 <0.5.0-0"`。DSH 0.4 的 workspace 存储 v3 移除了 `Workspace.path`；工作区发现改为用 `ctx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)` 读取默认环境的主目录，并保留 0.3 的 `path` 回退。工作区选择器、按工作区限定的技能库、诊断、导入、安装与市场请求都使用同一目录。0.4 允许多个工作区共享一个主目录，本 API 以目录为键，因此这些工作区会在选择器中合并为一行。
+- **DSH 0.4.0-rc.1 实测**：Host 行 active，`/roots` 返回全部工作区路径，侧边栏抽屉与设置页的 console 无错误。0.4.0 的更新记录（DSH 0.3.0-rc.2 适配与技能市场 v2）见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 目录
 
-- [0.4.0 新增](#040-新增)
+- [0.5.0 新增](#050-新增)
+- [更新日志](CHANGELOG.md)
 - [截图](#截图)
 - [功能](#功能)
 - [环境要求](#环境要求)
@@ -104,9 +105,15 @@
 
 ## 环境要求
 
-- DSH 0.3.0-rc.2 或 0.2.2-rc.5（web / desktop profile）。本包声明 `engines.dsh: ">=0.2.1-rc.5 <0.4.0-0"`，并 peer 依赖 `@deepseek-ai/cordis ^4.0.5` 与 0.2.1 的客户端 shell 包（0.3.0 仍提供相同的 slot / locale API）。
-- Node.js 22.19 以上（22.x 系列），或 Node.js 24（以所用 DSH runtime 的 Node 要求为准）。
+- DSH 0.4.0-rc.1、0.3.0-rc.2 或 0.2.2-rc.5（web / desktop profile）。本包声明 `engines.dsh: ">=0.2.1-rc.5 <0.5.0-0"`，并 peer 依赖 `@deepseek-ai/cordis ^4.0.5` 与 0.2.1 的客户端 shell 包（0.3 与 0.4 的 slot / locale API 没有变化）。
+- Node.js 22.19 以上（22.x 系列），或 Node.js 24（以所用 DSH runtime 的 Node 要求为准；DSH 0.4.0-rc.1 要求 Node `^24.22.3 || >=26.13.1`）。
 - DSH 支持的操作系统均可。路径遵循 DSH 约定，并识别 `$DSH_HOME`。
+
+| DSH 版本 | 状态 | 依据 |
+| --- | --- | --- |
+| 0.4.0-rc.1 | 已实测 | 隔离 `desktop040` profile：Host 行 active，正确解析 workspace v3 目录，抽屉与设置页 console 无错误 |
+| 0.3.0-rc.2 | 已实测（0.4.0 构建） | 隔离 `desktop030` profile：Host 行 active，带 cookie 的 `/skills` 200、无 cookie 401，UI console 无错误 |
+| 0.2.2-rc.5 | 支持 | 相同的 `webServer.register` / `ctx.get` / slot / locale API；保留 0.3 的 `Workspace.path` 回退 |
 
 ## 安装
 
@@ -349,6 +356,20 @@ Hub 部署也可以通过环境变量 `SKILLHUB_BASE_URL`、`SKILLHUB_API_TOKEN`
 | 隔离性 | 真实 `~/.dsh` 在运行前后逐字节一致 |
 
 测试 harness 从源码重新构建 Host API，用真实 `node:http` 请求驱动，并对照单独下载的上游归档核对落盘内容。网络耗时因机器和线路而异；上面的计数和摘要来自该次运行。
+
+### DSH 0.4.0-rc.1 实测
+
+0.5.0 构建在隔离的 DSH 0.4.0-rc.1 `DSH_HOME`（克隆的 `desktop040` profile，源码仓库 symlink 进 `node_modules`，Node.js 24.24.0，端口 63463）里加载过：
+
+| 检查项 | 结果 |
+| --- | --- |
+| `pluginManager/listPlugins` | `include:dsh-skill-station` → `enabled:true`、`fiberPhase:"active"`（唯一非 active 行是既有、无关的 `agentos-context`） |
+| 兼容门禁 | 靠 `engines.dsh` 过闸；未用版本豁免 |
+| Workspace v3 | v2→v3 迁移后的 5 个工作区经 `/skill-station/api/roots` 按默认环境返回全部 5 行 `{ path, title }`；修复前同样的行没有 `path`。在全新空 home 里用 0.4 的 `workspace/create` RPC 新建的工作区也会出现在 `/roots` |
+| 工作区范围 API | `GET /skill-station/api/skills?workspace=<mainDirectory>` → 200 且包含两个项目根；未知工作区 → 400 `UNKNOWN_WORKSPACE`；无 cookie → 401 |
+| Host API | `/roots`、`/skills`、`/diagnose`、`/scenes`、`/trash`、`/market/sources`、`/market/status` 带登录 cookie 全部 200 |
+| 浏览器 UI | 侧边栏「技能站」打开抽屉；工作区选择器列出 5 个目录（空 home 里新建的那个也出现）；5 个 tab 均可渲染；设置页 section 可挂载；console error 0、page error 0 |
+| 构建门 | `npm run typecheck`、`npm test`（14 文件 / 127 测试）、`npm run build`、`npm run smoke` 全过 |
 
 ### DSH 0.3.0-rc.2 实测
 
